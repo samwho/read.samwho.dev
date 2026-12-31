@@ -6,7 +6,8 @@ const encoder = new Mp3Encoder(1, 24000, 64);
 const chunks = [];
 let work = Promise.resolve();
 
-async function append({ blob, last }) {
+async function append({ blob, last, stream }) {
+  const first = chunks.length;
   // The player writes a fixed 44-byte WAV header followed by 24 kHz PCM16.
   const wav = await restoreClip(blob);
   const pcm = new Int16Array(await wav.slice(44).arrayBuffer());
@@ -14,13 +15,15 @@ async function append({ blob, last }) {
     const chunk = encoder.encodeBuffer(pcm.subarray(i, i + 1152));
     if (chunk.length) chunks.push(chunk);
   }
-  if (last) {
-    chunks.push(encoder.flush());
-    self.postMessage(new Blob(chunks, { type: "audio/mpeg" }));
+  if (last) chunks.push(encoder.flush());
+  if (stream && chunks.length > first) {
+    const bytes = await new Blob(chunks.slice(first)).arrayBuffer();
+    self.postMessage({ bytes }, [bytes]);
   }
+  if (last) self.postMessage(new Blob(chunks, { type: "audio/mpeg" }));
 }
 
-// Several clips can arrive together after a seek. Serialize the blob reads.
+// Several clips can arrive together on retry. Serialize the blob reads.
 self.onmessage = ({ data }) => {
   work = work
     .then(() => append(data))

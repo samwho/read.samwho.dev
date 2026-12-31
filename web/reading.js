@@ -191,7 +191,7 @@ export function moveTo(index) {
 export function highlight(index, { word, target, slideMs }) {
   const destination = wordSpans[reducedMotion.matches ? word : target];
   if (boxTarget !== destination) {
-    // Separate clips have no shared playback clock. Keep that handoff short.
+    // Keep the handoff short when the previous passage's spans are gone.
     const betweenClips = !boxTarget && box.classList.contains("visible");
     boxTarget = destination;
     box.style.setProperty("--slide", (betweenClips ? 45 : slideMs) + "ms");

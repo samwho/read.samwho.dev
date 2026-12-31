@@ -8,7 +8,7 @@ import { wordFrame, wordStarts, estimate, trimPadding } from "../web/timing.js";
 import { DownloadEstimate } from "../web/download.js";
 import { ArticleClock } from "../web/clock.js";
 import { compressClip, restoreClip } from "../web/clips.js";
-import { speechSettings, encodeWav } from "../web/player.js";
+import { speechSettings, encodeWav, passageAt } from "../web/player.js";
 
 test("a CDN that ignores Range streams verified checkpoints and resumes at the first gap", async (t) => {
   const hash = (s) => createHash("sha256").update(s).digest("hex");
@@ -115,7 +115,16 @@ test("article clock uses measured audio and estimates only missing words", () =>
   clock.move(0);
   assert.equal(clock.label(0), "0:00 / 0:14");
 });
-test("the MP3 worker encodes consecutive 24 kHz passages as one stream", async (t) => {
+test("the media clock can skip many passages in either direction after suspension", () => {
+  const clips = [0, 1.25, 3, 4.5, 6].map((start) => ({ start }));
+  assert.equal(passageAt(clips, 0), 0);
+  assert.equal(passageAt(clips, 6.1), 4);
+  assert.equal(passageAt(clips, 1.25), 1);
+  assert.equal(passageAt(clips, 4.5), 3);
+  assert.equal(passageAt(clips, 1.249), 0);
+});
+
+test("progressive playback receives the same continuous MP3 as the download", async (t) => {
   const { Worker } = await import("node:worker_threads");
   const { Mp3Encoder } = await import("@breezystack/lamejs");
   const { once } = await import("node:events");
@@ -132,10 +141,18 @@ test("the MP3 worker encodes consecutive 24 kHz passages as one stream", async (
   t.after(() => worker.terminate());
 
   const samples = Float32Array.from({ length: 24000 }, (_, i) => Math.sin(i / 10) / 2);
-  const result = once(worker, "message");
-  worker.postMessage({ blob: encodeWav(samples.slice(0, 7300)), last: false });
-  worker.postMessage({ blob: await compressClip(encodeWav(samples.slice(7300))), last: true });
-  const [audio] = await result;
+  const first = once(worker, "message");
+  worker.postMessage({ blob: encodeWav(samples.slice(0, 7300)), last: false, stream: true });
+  const [prefix] = await first;
+  assert.ok(prefix.bytes.byteLength > 0);
+  const last = once(worker, "message");
+  worker.postMessage({
+    blob: await compressClip(encodeWav(samples.slice(7300))), last: true, stream: true,
+  });
+  const [suffix] = await last;
+  const [audio] = await once(worker, "message");
+  const playback = new Blob([prefix.bytes, suffix.bytes]);
+  assert.deepEqual(await playback.arrayBuffer(), await audio.arrayBuffer());
   assert.equal(audio.type, "audio/mpeg");
   const encoder = new Mp3Encoder(1, 24000, 64);
   const pcm = Int16Array.from(samples, (n) => Math.round(n * 32768));

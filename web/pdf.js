@@ -128,7 +128,7 @@ export async function extractPdf(bytes, report) {
       throw new Error("No embedded text found. Scanned PDFs need OCR and aren’t supported.");
     if (!text)
       throw new Error("No readable prose found in this PDF. Try pasting the text instead.");
-    return { title, text };
+    return { title, author: info.Author, text };
   } finally {
     worker.terminate();
     await task.destroy();

@@ -1,7 +1,8 @@
 import { defaultVoice, voices } from "./voices.js";
 import { wordFrame, wordStarts, trimPadding } from "./timing.js";
 
-import { compressClip, restoreClip } from "./clips.js";
+import { compressClip } from "./clips.js";
+import { Mp3Stream, mediaControls } from "./media.js";
 
 export function speechSettings(search) {
   const query = new URLSearchParams(search);
@@ -14,7 +15,7 @@ export function speechSettings(search) {
   return settings;
 }
 
-// Keep lossless 24 kHz mono PCM16 for playback and the MP3 worker.
+// The MP3 worker consumes lossless 24 kHz mono PCM16.
 export function encodeWav(samples) {
   const data = new DataView(new ArrayBuffer(44 + samples.length * 2));
   const tag = (offset, text) => {
@@ -38,37 +39,96 @@ export function encodeWav(samples) {
   return new Blob([data], { type: "audio/wav" });
 }
 
+// LAME's encoder delay plus Layer III decoder priming in the untagged
+// 24 kHz stream. Keep the reader clock in the original speech timeline.
+const priming = 1105 / 24000;
+
+export function passageAt(clips, time) {
+  let low = 0,
+    high = clips.length;
+  while (low + 1 < high) {
+    const mid = (low + high) >> 1;
+    if (clips[mid].start <= time) low = mid;
+    else high = mid;
+  }
+  return low;
+}
+
 export class Player {
   audio = new Audio();
   index = 0;
   voice = defaultVoice;
   rate = 1;
   playing = false;
+  duration = 0;
   #worker;
   #settings = speechSettings(location.search);
   #cpuOnly = false;
-  #current;
-  #queue = [];
-  #clips = new Map();
+  #clips = [];
   #encoder;
-  #sent = 0;
-  #cursor = 0;
+  #stream;
+  #file;
+  #session;
+  #pending;
   #failed = false;
   #ended = false;
-  #job = new AbortController();
+  #job;
   #tick;
   #request = 0;
 
   constructor(events) {
     this.events = events;
-    this.audio.onended = () => {
-      if (this.audio.ended && this.playing) {
-        this.seek(this.index + 1);
-      }
+    this.audio.preload = "auto";
+    this.audio.onloadedmetadata = () => this.#applySeek();
+    this.audio.onplaying = () => {
+      if (this.audio.paused || this.#pending != null) return;
+      this.playing = true;
+      this.#ended = false;
+      this.events.state("");
+      this.#session?.update();
+      this.#follow();
     };
     this.audio.onpause = () => {
-      if (!this.audio.ended && this.audio.paused && this.playing && this.#current) this.pause();
+      if (!this.audio.ended && this.audio.paused && this.playing && this.#pending == null)
+        this.pause();
     };
+    this.audio.onended = () => {
+      if (!this.audio.ended) return;
+      this.pause();
+      this.#ended = true;
+      this.index = this.parts.length - 1;
+      this.events.move(this.index, true);
+      this.events.state("Finished");
+    };
+    this.audio.onseeked = () => {
+      this.#sync();
+      this.#session?.update();
+    };
+    this.audio.onerror = () => {
+      if (!this.audio.error) return;
+      if (this.#stream) this.#fallback();
+      else if (this.audio.src) {
+        this.pause();
+        this.events.state("Couldn’t play this audio. Try downloading the MP3.");
+      }
+    };
+    document.addEventListener("visibilitychange", () => {
+      // The native media clock keeps running even when rendering is suspended.
+      cancelAnimationFrame(this.#tick);
+      if (!document.hidden && this.#session) {
+        this.#session.update();
+        this.#follow();
+      }
+    });
+  }
+
+  start(article, parts, index = 0, play = true) {
+    this.parts = parts;
+    this.#session = mediaControls(this, article);
+    this.#job = new AbortController();
+    this.playing = play;
+    this.seek(index);
+    this.#generate();
   }
 
   async #speak(index, signal, report) {
@@ -126,237 +186,270 @@ export class Player {
     };
   }
 
-  // Synthesis now supplies the timestamps too. Keep one worker busy,
-  // storing only encoded clips and their word starts for replay/download.
-  #fill() {
+  // A single encoder needs the passages in reading order. A seek beyond
+  // the generated prefix waits for that point rather than splicing tracks.
+  async #generate() {
     const signal = this.#job.signal;
-    while (
-      !this.#failed &&
-      this.#queue.length < 1 &&
-      this.#clips.size + this.#queue.length < this.parts.length
-    ) {
-      const index = this.#cursor;
-      this.#cursor = (index + 1) % this.parts.length;
-      if (this.#clips.has(index) || this.#queue.some((item) => item.index === index)) continue;
-
-      const entry = { index, status: "Preparing speech…" };
-      const report = (message) => {
-        entry.status = message;
-        if (this.playing && index === this.index && !signal.aborted) this.events.state(message);
-      };
-      entry.ready = this.#speak(index, signal, report)
-        .then((clip) => {
-          signal.throwIfAborted();
-          this.#clips.set(index, clip);
-          this.events.buffered(index, this.#clips.size, clip.duration);
-          this.#encode();
-          // Don't block playback or the encoder on cache compression. An
-          // active object URL keeps the original WAV alive until #stop().
-          compressClip(clip.blob)
-            .then((blob) => {
-              clip.blob = blob;
-            })
-            .catch(() => {
-              /* Keep WAV on failure. */
-            });
-          return clip;
-        })
-        .catch((error) => {
-          if (!signal.aborted) {
-            this.#failed = true;
-            this.events.failed();
-            console.warn(error);
-          }
-          return { error };
-        })
-        .finally(() => {
-          if (signal.aborted) return;
-          this.events.generating(null);
-          this.#queue.splice(this.#queue.indexOf(entry), 1);
-          this.#fill();
+    this.#failed = false;
+    try {
+      while (this.#clips.length < this.parts.length) {
+        const index = this.#clips.length;
+        const clip = await this.#speak(index, signal, (message) => {
+          if (this.playing && this.#pending != null && !signal.aborted)
+            this.events.state(`${message} ${index + 1} / ${this.parts.length}`);
         });
-      this.#queue.push(entry);
+        signal.throwIfAborted();
+        clip.start = this.duration;
+        this.duration += clip.duration;
+        this.#clips.push(clip);
+        this.events.buffered(index, this.#clips.length, clip.duration);
+        this.events.generating(null);
+        this.#encode(clip, index);
+        this.#session.update();
+        // Keep compressed lossless clips only until export succeeds, for retry.
+        compressClip(clip.blob)
+          .then((blob) => {
+            if (clip.blob) clip.blob = blob;
+          })
+          .catch(() => {
+            /* Keep the original WAV on failure. */
+          });
+      }
+      if (this.playing && this.#pending != null) this.events.state("Preparing audio…");
+    } catch (error) {
+      if (signal.aborted) return;
+      this.#failed = true;
+      this.events.generating(null);
+      this.events.failed();
+      this.pause();
+      this.events.state(error.message || "Couldn’t generate speech.");
     }
-  }
-
-  #cancelQueue() {
-    this.#job.abort();
-    this.events.generating(null);
-    this.#job = new AbortController();
-    this.#queue = [];
   }
 
   retry() {
     if (!this.#failed) return;
-    const resume = !this.playing && !this.#clips.has(this.index);
-    this.#cancelQueue();
     this.unload();
-    this.#failed = false;
-    this.#cursor = this.index;
-    this.#fill();
-    if (resume) this.play();
+    this.#generate();
+    this.play();
   }
 
-  #prioritize() {
-    if (this.#clips.has(this.index) || this.#queue.some((e) => e.index === this.index)) return;
-    // Jump to the requested text, then wrap around and fill any skipped gaps.
-    this.#cancelQueue();
-    this.#cursor = this.index;
-    this.#fill();
-  }
-
-  // Generation can jump ahead on seek. Feed only the contiguous prefix to
-  // the encoder so the downloaded narration is always in article order.
-  #encode() {
-    if (!this.#clips.has(this.#sent)) return;
+  #encode(clip, index) {
+    if (this.#encoder === null) return;
     const fail = (error) => {
-      console.warn("MP3 export failed", error);
+      console.warn("MP3 encoding failed", error);
       this.#encoder?.terminate();
       this.#encoder = null;
+      this.pause();
       this.events.exportFailed();
+      this.events.state("Couldn’t encode audio.");
     };
     try {
-      if (this.#encoder === undefined) {
+      if (!this.#encoder) {
         const worker = new Worker("./mp3.js", { type: "module" });
         this.#encoder = worker;
-        worker.onerror = fail;
+        worker.onerror = (error) => {
+          if (worker === this.#encoder) fail(error);
+        };
         worker.onmessage = ({ data }) => {
           if (worker !== this.#encoder) return;
           if (data.error) return fail(data.error);
+          if (data.bytes instanceof ArrayBuffer) {
+            this.#stream?.append(data.bytes);
+            return;
+          }
           worker.terminate();
           this.#encoder = null;
+          for (const item of this.#clips) item.blob = null;
+          this.#file = data;
           this.events.download(data);
+          if (this.#stream) this.#stream.finish();
+          else this.#loadFile();
         };
+        if (Mp3Stream.supported()) {
+          try {
+            this.#stream = new Mp3Stream(
+              () => this.#applySeek(),
+              () => this.#fallback(),
+            );
+            this.audio.src = this.#stream.url;
+          } catch {
+            this.#fallback();
+          }
+        }
       }
-      while (this.#encoder && this.#clips.has(this.#sent)) {
-        const { blob } = this.#clips.get(this.#sent++);
-        this.#encoder.postMessage({ blob, last: this.#sent === this.parts.length });
-      }
+      this.#encoder.postMessage({
+        blob: clip.blob,
+        last: index === this.parts.length - 1,
+        stream: !!this.#stream,
+      });
     } catch (error) {
       fail(error);
     }
   }
 
   retryExport() {
-    this.#sent = 0;
+    if (this.#file || this.#encoder !== null) return;
+    this.#fallback();
     this.#encoder = undefined;
-    this.#encode();
+    this.#clips.forEach((clip, index) => this.#encode(clip, index));
+    if (this.#encoder) this.play();
   }
 
-  async #buffer(request) {
-    if (this.#clips.has(this.index)) return this.#clips.get(this.index);
-    if (this.#failed) this.retry();
-    this.#prioritize();
-    const current = this.#queue.find((entry) => entry.index === this.index);
-    this.events.state(current.status);
-    const clip = await current.ready;
-    // Give short opening passages a little runway at high playback rates.
-    if (request === this.#request && clip.duration < 2 * this.rate && this.#clips.size === 1) {
-      const next = this.#queue.find((entry) => entry.index === this.index + 1);
-      if (next) {
-        this.events.state("Buffering speech…");
-        let timer;
-        const limit = new Promise((resolve) => {
-          timer = setTimeout(resolve, 1500);
-        });
-        await Promise.race([next.ready, limit]);
-        clearTimeout(timer);
-      }
-    }
-    return clip;
+  #loadFile() {
+    this.audio.src = URL.createObjectURL(this.#file);
+    // A browser can defer metadata until play() on mobile. Starting at zero
+    // needs no seek, so let play() request the media (or prompt for a tap).
+    if (this.index === 0 && this.#pending === 0) {
+      this.#pending = null;
+      if (this.playing) this.#startAudio();
+    } else this.audio.load();
+  }
+
+  // Unsupported or exhausted SourceBuffer: resume the same position from
+  // the completed native file. No second synthesis pass is needed.
+  #fallback() {
+    if (this.#pending == null)
+      this.#pending = Math.max(0, this.time - this.#clips[this.index].start);
+    this.#releaseSource();
+    if (this.#file) this.#loadFile();
+    else if (this.playing) this.events.state("Preparing audio…");
+  }
+
+  get time() {
+    return Math.min(this.duration, Math.max(0, this.audio.currentTime - priming));
   }
 
   async play() {
     if (this.playing) return;
+    if (this.#failed) return this.retry();
+    if (this.#encoder === null && !this.#file) return this.retryExport();
     if (this.#ended) this.seek(0);
     this.playing = true;
-    const request = ++this.#request;
-    try {
-      if (!this.#current) {
-        const clip = await this.#buffer(request);
-        if (request !== this.#request) return;
-        if (clip.error) throw clip.error;
-        const wav = await restoreClip(clip.blob);
-        if (request !== this.#request) return;
-        this.#current = clip;
-        this.audio.src = URL.createObjectURL(wav);
-      }
-      this.audio.playbackRate = this.rate;
-      await this.audio.play();
-      if (request !== this.#request) return;
-      this.events.state("");
-      this.#follow();
-    } catch (e) {
-      if (request !== this.#request) return;
-      this.pause();
-      if (e.name === "NotAllowedError") {
-        this.events.state("Audio ready. Tap play to start.");
-      } else {
-        this.#stop();
-        console.warn(e);
-        const message = String(e.message || e)
-          .replace(/\s+/g, " ")
-          .slice(0, 200);
-        this.events.state(this.#failed ? message : `Couldn’t play this passage: ${message}`);
-      }
+    if (this.#pending != null) {
+      this.events.state("Preparing audio…");
+      this.#applySeek();
+    } else {
+      await this.#startAudio();
     }
   }
 
+  async #startAudio() {
+    const request = ++this.#request;
+    try {
+      this.audio.playbackRate = this.rate;
+      await this.audio.play();
+    } catch (error) {
+      if (request !== this.#request) return;
+      if (error.name === "NotSupportedError" && this.#stream) return this.#fallback();
+      this.pause();
+      this.events.state(
+        error.name === "NotAllowedError"
+          ? "Audio ready. Tap play to start."
+          : "Couldn’t play audio. Try pressing play again.",
+      );
+    }
+  }
+
+  #sync() {
+    if (this.#pending != null || this.#ended || !this.#clips.length || document.hidden) return;
+    const time = this.time;
+    const index = passageAt(this.#clips, time);
+    if (index !== this.index) {
+      this.index = index;
+      this.events.move(index, false);
+    }
+    const clip = this.#clips[index];
+    const offset = time - clip.start;
+    if (this.playing) this.events.word(index, wordFrame(clip.starts, offset, this.rate));
+    this.events.progress(index + Math.min(1, offset / clip.duration), offset);
+  }
+
   #follow() {
-    const starts = this.#current.starts;
-    const time = this.audio.currentTime;
-    this.events.word(this.index, wordFrame(starts, time, this.rate));
-    this.events.progress(this.index + Math.min(1, time / this.#current.duration), time);
-    this.#tick = requestAnimationFrame(() => this.#follow());
+    cancelAnimationFrame(this.#tick);
+    this.#sync();
+    if (this.playing && !document.hidden && this.#pending == null)
+      this.#tick = requestAnimationFrame(() => this.#follow());
   }
 
   setRate(rate) {
     this.rate = rate;
-    this.audio.playbackRate = rate;
+    this.audio.defaultPlaybackRate = this.audio.playbackRate = rate;
+    this.#session?.update();
   }
 
   pause() {
     this.#request++;
     this.playing = false;
     cancelAnimationFrame(this.#tick);
-    if (this.#current) this.audio.pause();
+    this.audio.pause();
     this.events.state("Paused");
+    this.#session?.update();
   }
 
-  seek(index) {
-    const resume = this.playing;
-    const ended = index >= this.parts.length;
-    this.#stop();
-    this.#ended = ended;
-    this.index = ended ? this.parts.length - 1 : Math.max(0, index);
-    this.events.move(this.index, ended);
-    if (!ended) this.#prioritize();
-    if (resume && !ended) this.play();
-    else this.events.state(ended ? "Finished" : "Ready");
+  seekTime(time) {
+    if (!this.#clips.length || !Number.isFinite(time)) return;
+    const target = Math.max(0, Math.min(time, this.duration));
+    const index = passageAt(this.#clips, target);
+    this.seek(index, target - this.#clips[index].start);
   }
 
-  clear() {
-    this.#stop();
-    this.#cancelQueue();
-    this.#encoder?.terminate();
-    this.#encoder = undefined;
-    this.#sent = 0;
-    this.#clips.clear();
-    this.#failed = this.#ended = false;
-    this.#cursor = 0;
-  }
-
-  #stop() {
-    this.#request++;
-    this.playing = false;
-    cancelAnimationFrame(this.#tick);
-    if (this.#current) {
-      this.#current = null;
+  seek(index, offset = 0) {
+    this.#ended = false;
+    this.index = Math.max(0, Math.min(index, this.parts.length - 1));
+    this.#pending = offset;
+    this.events.move(this.index, false);
+    this.#applySeek();
+    if (this.#pending != null) {
+      this.#request++;
       this.audio.pause();
-      URL.revokeObjectURL(this.audio.src);
+      this.events.state(this.playing ? "Preparing audio…" : "Ready");
+    } else if (!this.playing) this.events.state("Ready");
+  }
+
+  #applySeek() {
+    const clip = this.#clips[this.index];
+    if (this.#pending == null || !clip || !this.audio.readyState) return;
+    const time = clip.start + this.#pending;
+    const position = time ? time + priming : 0;
+    if (this.#stream) {
+      const ranges = this.audio.buffered;
+      if (!ranges.length || position >= ranges.end(ranges.length - 1)) return;
+      if (position < ranges.start(0)) return this.#fallback();
+    }
+    this.#pending = null;
+    this.audio.currentTime = position;
+    this.audio.playbackRate = this.rate;
+    if (this.playing && this.audio.paused) this.#startAudio();
+    else this.#follow();
+    this.#session.update();
+  }
+
+  #releaseSource() {
+    this.#request++;
+    cancelAnimationFrame(this.#tick);
+    if (this.#stream) this.#stream.close();
+    else if (this.audio.src) URL.revokeObjectURL(this.audio.src);
+    this.#stream = null;
+    if (this.audio.src) {
+      this.audio.pause();
       this.audio.removeAttribute("src");
       this.audio.load();
     }
+  }
+
+  clear() {
+    this.playing = false;
+    this.#job?.abort();
+    this.events.generating(null);
+    this.#encoder?.terminate();
+    this.#encoder = undefined;
+    this.#releaseSource();
+    this.#session?.close();
+    this.#session = this.#file = null;
+    this.#clips = [];
+    this.#pending = null;
+    this.duration = 0;
+    this.#failed = this.#ended = false;
   }
 
   unload() {

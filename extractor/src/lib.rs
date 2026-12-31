@@ -26,6 +26,7 @@ pub fn extract(html: &str, url: Option<String>) -> Result<String, String> {
     }
     Ok(serde_json::json!({
         "title": page.metadata.title.map(|t| t.chars().take(250).collect::<String>()),
+        "author": page.metadata.author.map(|a| a.chars().take(250).collect::<String>()),
         "text": text,
     })
     .to_string())

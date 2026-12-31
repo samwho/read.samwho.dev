@@ -168,7 +168,7 @@ export async function importArticle(
   if (url && text) throw new Error("Choose one: clear the URL or the pasted text.");
   if (text.length > 100000) throw new Error("Please keep articles under 100,000 characters.");
 
-  let title = "";
+  let title = "", author;
   if (url) {
     // Infer HTTPS only for a bare domain, not relative paths or other schemes.
     const address = url.replace(/^\/\//, "");
@@ -179,6 +179,7 @@ export async function importArticle(
     const target = new URL(url);
     const result = await loadUrl(target, report, preparePdf);
     title = result.title?.trim().slice(0, 250) || target.hostname;
+    author = result.author?.trim().slice(0, 250);
     text = result.text;
   }
   text = text
@@ -189,7 +190,7 @@ export async function importArticle(
   if (!/[\p{L}\p{N}]/u.test(text))
     throw new Error("No readable text found. Try pasting the article.");
   if (text.length > 100000) throw new Error("Please keep articles under 100,000 characters.");
-  return { title, text };
+  return author ? { title, author, text } : { title, text };
 }
 
 // Leave headroom below Phonon's 240-token ceiling: very long utterances

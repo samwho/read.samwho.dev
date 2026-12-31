@@ -78,6 +78,13 @@ def check(browser, profile):
             # requiring user-visible diagnostics.
             page.add_init_script("""
                 window.aligned = 0;
+                window.actions = {};
+                const session = navigator.mediaSession;
+                const register = session.setActionHandler.bind(session);
+                session.setActionHandler = (name, handler) => {
+                    register(name, handler);
+                    window.actions[name] = handler;
+                };
                 window.Worker = class extends Worker {
                     constructor(url, options) {
                         super(url, options);
@@ -477,8 +484,12 @@ def check(browser, profile):
             window.Audio = class extends Audio {
                 constructor() { super(); window.clip = this; }
                 play() {
-                    if (!navigator.userActivation.isActive)
+                    // A fast synthesis can finish within the bookmarklet's
+                    // transient activation. Always deny the first attempt.
+                    if (!this.attempted || !navigator.userActivation.isActive) {
+                        this.attempted = true;
                         return Promise.reject(new DOMException("Tap required", "NotAllowedError"));
+                    }
                     return super.play();
                 }
             };
@@ -535,6 +546,8 @@ def check(browser, profile):
             "window.aligned && !audio.paused && audio.currentTime > 0"
         )
         assert not page.inner_text("#playing")
+        track = page.evaluate("audio.src")
+        assert page.evaluate("navigator.mediaSession.metadata.title") == "Read aloud"
         assert page.locator("#copy .buffered:has(.spoken)").text_content() == TEXT
         assert page.is_visible("#word-box.visible")
         assert page.locator("#follow").count() == 0
@@ -549,7 +562,7 @@ def check(browser, profile):
         page.wait_for_function(
             "document.querySelector('#copy .spoken')?.textContent !== 'Reading'"
         )
-        page.click("#play")
+        page.evaluate("actions.pause()")
         assert page.inner_text("#playing") == "Paused"
         assert page.locator("#copy p.current").count() == 0
         page.wait_for_selector("#save:visible")
@@ -566,13 +579,18 @@ def check(browser, profile):
         assert page.inner_text("#speed") == "4×"
         assert page.is_hidden("#speed-options")
         assert page.evaluate("audio.playbackRate") == 4
-        page.click("#play")
+        page.evaluate("actions.play()")
         page.wait_for_selector('[data-index="1"] .spoken')
+        assert page.evaluate("audio.src") == track
         page.wait_for_function("!audio.paused && audio.currentTime > 0")
         assert page.evaluate("audio.playbackRate") == 4
         page.click("#speed")
         page.click('#speed-options button[value="1"]')
-        page.click("#prev")
+        page.evaluate("actions.seekbackward({})")
+        page.wait_for_selector('[data-index="0"] .spoken')
+        assert page.evaluate("audio.src") == track
+        # Also exercise the single-file path on browsers without streaming MP3.
+        page.evaluate("window.MediaSource = undefined")
         assert choose(page, "Maeve") == "Maeve"
         page.wait_for_function("!audio.paused && audio.currentTime > 0")
         assert not page.inner_text("#playing")

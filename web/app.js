@@ -63,9 +63,9 @@ retryExport.onclick = () => {
   player.retryExport();
 };
 let scrubbing = false;
-let ranges = [];
 
 let clock;
+let metadata;
 let offset = 0;
 const timeLabel = $("position");
 
@@ -85,7 +85,6 @@ function position(value, time = 0) {
 function resetGeneration() {
   player.clear();
   clearBuffered();
-  ranges = [];
   clock = null;
   scrubbing = false;
   seek.style.removeProperty("--generated");
@@ -96,26 +95,16 @@ function resetGeneration() {
   save.removeAttribute("href");
 }
 
-// Seeking can leave gaps. Merge neighbouring passages so the gradient
-// normally needs just one pair of stops, even for very long articles.
 function showGenerated(index, count, duration) {
   clock.add(index, duration);
   showTime();
   buffered(index);
   const length = player.parts.length;
-  const percent = (n) => (100 * n) / length + "%";
-  let i = 0;
-  while (i < ranges.length && ranges[i].end < index) i++;
-  if (ranges[i]?.end === index) ranges[i].end++;
-  else ranges.splice(i, 0, { start: index, end: index + 1 });
-  if (ranges[i + 1]?.start === index + 1) {
-    ranges[i].end = ranges.splice(i + 1, 1)[0].end;
-  }
-  const stops = ranges.map(
-    ({ start, end }) =>
-      `transparent ${percent(start)}, var(--muted-fill) ${percent(start)} ${percent(end)}, transparent ${percent(end)}`,
+  const percent = (100 * count) / length;
+  seek.style.setProperty(
+    "--generated",
+    `linear-gradient(to right, var(--muted-fill) ${percent}%, transparent ${percent}%)`,
   );
-  seek.style.setProperty("--generated", `linear-gradient(to right, ${stops.join(", ")})`);
   seek.title = `Audio generated for ${count} of ${length} passages`;
   if (count === length) $("retry-generation").hidden = true;
 }
@@ -190,8 +179,7 @@ voice.onchange = () => {
   resetGeneration();
   player.voice = voice.value;
   if (!$("reader").hidden) {
-    player.seek(player.index);
-    if (resume) player.play();
+    player.start(metadata, player.parts, player.index, resume);
   }
 };
 const speed = $("speed");
@@ -278,20 +266,20 @@ function read(article, parts) {
   $("toolbar").append(voice);
   $("title").textContent = article.title;
   $("title").hidden = !article.title;
-  player.parts = render(article, parts);
-  player.index = 0;
-  seek.max = player.parts.length;
-  seek.disabled = player.parts.length === 1;
+  metadata = { title: article.title, author: article.author };
+  const rendered = render(article, parts);
+  seek.max = rendered.length;
+  seek.disabled = rendered.length === 1;
   window.scrollTo(0, 0);
   document.querySelector("article").focus({ preventScroll: true });
-  player.events.move(0, false);
-  player.play();
+  player.start(metadata, rendered);
 }
 
 function closeArticle() {
   options.hidePopover();
   resetGeneration();
   player.parts = [];
+  metadata = null;
   reset();
   $("title").textContent = "";
   $("actions").prepend(voice);
