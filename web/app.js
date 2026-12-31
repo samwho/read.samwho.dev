@@ -1,7 +1,7 @@
 import "../components/index.ts";
 import { importArticle, sharedLink } from "./articles.js";
 import { loading } from "./loading.js";
-import { installPdf, installPacks, startOffline } from "./storage.js";
+import { checkForUpdate, installPdf, installPacks, startOffline } from "./storage.js";
 import { groups } from "./voices.js";
 import { Player } from "./player.js";
 import { ArticleClock } from "./clock.js";
@@ -322,13 +322,19 @@ function clearError() {
   url.removeAttribute("aria-invalid");
   source.removeAttribute("aria-invalid");
 }
-// Apply a new shell to an idle home page. Never interrupt reading, discard
-// typed input, or reload on the first service worker installation.
-if (navigator.serviceWorker?.controller) {
+if (navigator.serviceWorker) {
+  // Safari can restore a tab without a navigation or a fresh startup check.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkForUpdate();
+  });
+  let controlled = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (!$("home").hidden && !url.value && !source.value && !submit.loading && setup.hidden) {
+    // Ignore the first claim. A compatible update can fix a broken setup, so
+    // allow a reload there, but never discard input or interrupt an article.
+    if (controlled && !$("home").hidden && !url.value && !source.value && !submit.loading) {
       location.reload();
     }
+    controlled = true;
   });
 }
 

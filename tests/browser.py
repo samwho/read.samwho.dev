@@ -197,7 +197,7 @@ def check(browser, profile):
         if urlparse(URL).hostname in ("127.0.0.1", "localhost"):
             for host in ("127.0.0.1", "localhost"):
                 base = URL.replace(urlparse(URL).hostname, host, 1)
-                for path in ("", "sw.js", "vendor/shell.js"):
+                for path in ("", "sw.js", "vendor/packs.json"):
                     response = ctx.request.get(base + path)
                     assert response.ok, (response.url, response.status)
         page.locator("#progress").wait_for()

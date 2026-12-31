@@ -30,7 +30,7 @@ rmSync("public", { recursive: true, force: true });
 // module so a hard refresh can't mix last week's cached JS with today's HTML.
 cpSync("web", "public", {
   recursive: true,
-  filter: (path) => !path.endsWith(".js") || /\/(sw|extract|speech|layout)\.js$/.test(path),
+  filter: (path) => !path.endsWith(".js") || /\/(extract|speech|layout)\.js$/.test(path),
 });
 const app = await build({
   entryPoints: ["web/app.js"],
@@ -128,7 +128,7 @@ async function split(path, hash) {
   return parts;
 }
 
-async function bundle(prefix) {
+async function bundle(prefix, source = "") {
   const files = [];
   // Preserve the original logical paths, order and hashes so existing
   // verified model caches remain usable after changing transport.
@@ -143,7 +143,7 @@ async function bundle(prefix) {
     const file = "public/" + path;
     files.push([path, statSync(file).size, await digest(file)]);
   }
-  const key = sha().update(JSON.stringify(files)).digest("hex").slice(0, 16);
+  const key = sha().update(source).update(JSON.stringify(files)).digest("hex").slice(0, 16);
   return { key, files };
 }
 
@@ -170,5 +170,8 @@ for (const pack of Object.values(packs)) {
 }
 writeFileSync("public/vendor/packs.json", JSON.stringify({ packs }, null, 2) + "\n");
 assets.push("vendor/packs.json");
-const shell = await bundle(/^(?!vendor\/)|^vendor\/(extractor\/|packs\.json$)/);
-writeFileSync("public/vendor/shell.js", "self.shell = " + JSON.stringify(shell) + ";\n");
+// Keep the registration URL stable, but change the worker bytes whenever the
+// app changes. Don't rely on browsers noticing an updated importScripts file.
+const worker = readFileSync("web/sw.js", "utf8");
+const shell = await bundle(/^(?!vendor\/)|^vendor\/(extractor\/|packs\.json$)/, worker);
+writeFileSync("public/sw.js", "self.shell = " + JSON.stringify(shell) + ";\n" + worker);

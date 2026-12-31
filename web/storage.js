@@ -1,20 +1,22 @@
 export class ReloadRequired extends Error {}
 
+export function checkForUpdate() {
+  // navigator.onLine can be false even when the origin is reachable. Let
+  // the browser try, but never block a cached launch on the network.
+  navigator.serviceWorker
+    .getRegistration()
+    .then((reg) => reg?.update())
+    .catch(() => {});
+}
+
 // A forced refresh bypasses the worker for this navigation, even if every
 // model is cached. Registering an already active worker won't fire activate.
 async function connect(report) {
   const workers = navigator.serviceWorker;
   const script = new URL("./sw.js", import.meta.url).href;
   const controlled = () => workers.controller?.scriptURL === script;
-  const update = () => {
-    if (navigator.onLine)
-      workers
-        .getRegistration()
-        .then((reg) => reg?.update())
-        .catch(() => {});
-  };
   if (controlled()) {
-    update(); // Never block a cached launch on the network.
+    checkForUpdate();
     return;
   }
 
@@ -61,7 +63,7 @@ async function connect(report) {
     );
     if (reconnect) {
       registration.active.postMessage("claim-reader");
-      update(); // An older worker might not understand claim-reader yet.
+      checkForUpdate(); // An older worker might not understand claim-reader yet.
     } else {
       registration.installing?.addEventListener(
         "statechange",

@@ -1,6 +1,4 @@
-// A new build changes shell.js. Only take over immediately if the model
-// files are unchanged, so an open reader can keep playing.
-importScripts("./vendor/shell.js");
+// build.mjs prepends the versioned shell inventory to this worker.
 const root = self.registration.scope;
 const prefix = "read-shell-";
 const cacheName = prefix + self.shell.key;
