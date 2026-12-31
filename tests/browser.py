@@ -1,0 +1,566 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["playwright"]
+# ///
+"""Run against the Laravel Rust preview. Set LIVE_ARTICLE=1 to also read samwho.dev."""
+
+import os
+import shutil
+import tempfile
+from pathlib import Path
+from urllib.parse import urlparse
+
+from playwright.sync_api import sync_playwright
+
+URL = os.getenv("READER_URL", "http://localhost:8766/")
+LINK = "https://example.org/story"
+TEXT = "Reading a good book is a wonderful way to spend the evening. I like to sit beside the window and watch the sun go down."
+HTML = f"""<html><title>An afternoon walk</title><body>
+<nav>Unrelated menu</nav><article><script>document.body.replaceChildren()</script>
+<p>{TEXT}</p>
+<p>The sun is setting, and the sky is full of colour. The first stars are starting to appear in the darkness.</p></article></body></html>"""
+
+
+def check(browser, profile):
+    errors = []
+    visits = []
+    ranges = []
+
+    def launch(offline):
+        ctx = browser.launch_persistent_context(
+            profile,
+            executable_path=shutil.which("chromium"),
+            args=[
+                "--disable-dev-shm-usage",
+                "--mute-audio",
+                *(
+                    [
+                        "--enable-unsafe-webgpu",
+                        "--enable-features=Vulkan",
+                        "--use-angle=vulkan",
+                        "--disable-vulkan-surface",
+                    ]
+                    if os.getenv("READER_GPU")
+                    else ["--disable-gpu"]
+                ),
+            ],
+            viewport={"width": 375, "height": 812},
+            color_scheme="dark",
+        )
+        ctx.set_offline(offline)
+        page = ctx.pages[0]
+        page.set_default_timeout(30000 if os.getenv("READER_GPU") else 180000)
+        page.on("pageerror", lambda err: errors.append(str(err)))
+
+        def record(request):
+            visits.append((request.method, request.url))
+            if request.url.startswith("https://huggingface.co/"):
+                ranges.append(
+                    (
+                        request.url,
+                        request.headers.get("range"),
+                        request.headers.get("referer"),
+                    )
+                )
+
+        ctx.on("request", record)
+        # Record even a transient reveal on a cached reload.
+        page.add_init_script("""window.sawSetup = window.sawDownload = false;
+            new MutationObserver(records => {
+                if (records.some(r => r.target.id === 'setup' && !r.target.hidden))
+                    window.sawSetup = true;
+                if (records.some(r => r.target.id === 'progress' && !r.target.hidden))
+                    window.sawDownload = true;
+            }).observe(document, {subtree:true, attributeFilter:['hidden']});
+        """)
+        if offline:
+            # Test the real playback clock and alignment result without
+            # requiring user-visible diagnostics.
+            page.add_init_script("""
+                window.aligned = 0;
+                window.Worker = class extends Worker {
+                    constructor(url, options) {
+                        super(url, options);
+                        if (String(url).endsWith('/speech.js')) {
+                            this.addEventListener('message', ({data}) => {
+                                if (data.wordTimestamps?.length) window.aligned++;
+                            });
+                        }
+                    }
+                };
+                window.Audio = class extends Audio {
+                    constructor() { super(); window.audio = this; }
+                };
+            """)
+            assert page.goto(URL).from_service_worker
+        else:
+            # Stop the first download until we have measured the locked form.
+            page.add_init_script("""
+                const originalFetch = window.fetch;
+                const gate = new Promise(resolve => window.resumeDownload = resolve);
+                window.fetch = async (...args) => {
+                    if (String(args[0]).includes('?install=') || String(args[0]).startsWith('https://huggingface.co/')) {
+                        await gate;
+                        if (window.holdModel && String(args[0]).includes(window.holdModel)) {
+                            if (++window.modelRequests > 4) {
+                                window.blocked = (window.blocked || 0) + 1;
+                                await new Promise(() => {});
+                            }
+                        }
+                        if (window.failNextFile) {
+                            window.failNextFile = false;
+                            throw new TypeError('Simulated interruption');
+                        }
+                    }
+                    return originalFetch(...args);
+                };
+            """)
+            page.goto(URL)
+        assert page.input_value("#url") == page.input_value("#source") == ""
+        assert page.text_content("#copy") == ""
+        assert page.locator("input[type=file]").count() == 0
+        return ctx, page
+
+    fields = ("#url", "#source", "#voice select", "#submit button")
+
+    def wait_ready(page, *, cached=False):
+        page.wait_for_function(
+            '!document.querySelector("#url").disabled || !document.querySelector("#retry").hidden',
+            timeout=300000,
+        )
+        assert page.is_hidden("#setup"), page.inner_text("#status")
+        assert not page.text_content("#status")
+        assert all(page.is_enabled(selector) for selector in fields)
+        if cached:
+            assert not page.evaluate("window.sawSetup")
+        assert page.input_value("#voice select") == "Reuben"
+        picker = page.locator("#voice select")
+        assert picker.locator("option").count() == 107
+        assert picker.locator("optgroup").count() == 15
+        for name, label in [
+            ("Reuben", "British English · Male"),
+            ("Maeve", "British English · Female"),
+            ("Delia", "American English · Female"),
+            ("Miles", "American English · Male"),
+            ("Coralie", "French · Female"),
+            ("Anton", "German · Male"),
+            ("Alba", "Spanish (Spain) · Female"),
+            ("Aldo", "Spanish (Mexico) · Male"),
+            ("Davi", "Brazilian Portuguese · Male"),
+            ("Old Mortlake", "Characters"),
+        ]:
+            assert (
+                picker.locator(
+                    f'optgroup[label="{label}"] option[value="{name}"]'
+                ).count()
+                == 1
+            )
+        assert not page.is_visible("#progress")
+        assert not page.locator("#home h1, #home .note").count()
+        button = page.locator("#submit").bounding_box()
+        voice = page.locator("#voice").bounding_box()
+        assert abs(button["y"] - voice["y"]) < 1 and voice["x"] < button["x"]
+        assert (
+            abs(
+                voice["x"] + button["x"] + button["width"] - page.viewport_size["width"]
+            )
+            < 2
+        )
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    def choose(page, name):
+        page.select_option("#voice select", name)
+        page.wait_for_function("!document.querySelector('#submit').disabled")
+        return page.input_value("#voice select")
+
+    def check_storage(page):
+        assert page.evaluate(
+            "async () => (await indexedDB.databases()).length === 0 && !localStorage.length && !sessionStorage.length"
+        )
+        keys = page.evaluate(
+            "async () => (await Promise.all((await caches.keys()).map(async n => (await (await caches.open(n)).keys()).map(r => r.url)))).flat()"
+        )
+        assert all(
+            k.startswith(URL) and "?" not in k and k != URL + "article" for k in keys
+        )
+        for asset in [
+            "article_bg.wasm",
+            "phonon-cpu-simd.wasm",
+            "phonon-40m-multilingual.int8.bin",
+            "phonon-40m-multilingual.tokenizer.5.0.0.json",
+        ]:
+            assert any(k.endswith("/" + asset) for k in keys), asset
+
+    ctx, page = launch(False)
+    try:
+        # Probe the server directly: an installed worker can mask a rejected Host.
+        if urlparse(URL).hostname in ("127.0.0.1", "localhost"):
+            for host in ("127.0.0.1", "localhost"):
+                base = URL.replace(urlparse(URL).hostname, host, 1)
+                for path in ("", "sw.js", "vendor/shell.js"):
+                    response = ctx.request.get(base + path)
+                    assert response.ok, (response.url, response.status)
+        page.locator("#progress").wait_for()
+        assert page.evaluate("window.sawSetup")
+        assert all(page.is_disabled(selector) for selector in fields)
+        before = [page.locator(selector).bounding_box() for selector in fields]
+        logo = page.locator(".logo").bounding_box()
+        bar = page.locator("#progress").bounding_box()
+        assert logo["y"] + logo["height"] <= bar["y"] < before[0]["y"]
+        page.evaluate("document.querySelector('#input').requestSubmit()")
+        assert not page.text_content("#error")
+        assert page.inner_text("#status") == "Downloading speech model"
+        page.wait_for_function(
+            "document.querySelector('#estimate').textContent.includes('No data')"
+        )
+        assert not page.is_visible("#setup .spinner")
+        # Stop after four checkpoints, with four other requests in flight.
+        initial = page.locator("#progress").evaluate("el => el.max")
+        model, saved = page.evaluate("""async () => {
+            const {packs:{phonon}} = await (await fetch('./vendor/packs.json')).json();
+            const hash = phonon.files.find(([path])=>path.endsWith('.int8.bin'))[2];
+            window.holdModel = phonon.remote[hash];
+            window.modelRequests = 0;
+            window.resumeDownload();
+            const remaining = phonon.chunks[hash].slice(4).reduce((n,[size])=>n+size,0);
+            return [holdModel, document.querySelector('#progress').max - remaining];
+        }""")
+        page.wait_for_function("window.blocked === 4", timeout=90000)
+        assert model.startswith("https://huggingface.co/")
+        completed = {r for u, r, _ in ranges if u == model}
+        assert len(completed) == 4 and None not in completed
+        ranges.clear()
+        ctx.close()
+        ctx, page = launch(False)
+        page.wait_for_function("document.querySelector('#progress').value > 0")
+        assert page.locator("#progress").evaluate("el => el.value") == saved
+        assert page.locator("#progress").evaluate("el => el.max") == initial
+        # A transient failure of a single part must recover without manual Retry.
+        page.evaluate("window.failNextFile = true; window.resumeDownload()")
+        wait_ready(page)
+        fetched = {r for u, r, _ in ranges if u == model}
+        assert fetched and not completed.intersection(fetched)
+        assert all(not referer for _, _, referer in ranges)
+        assert not page.evaluate(
+            "async()=> (await caches.keys()).some(k=>k.startsWith('read-parts-'))"
+        )
+        print(
+            "Interrupted Phonon download resumes after browser restart without refetching saved parts."
+        )
+        assert before == [page.locator(selector).bounding_box() for selector in fields]
+
+        assert not any("pocket_tts" in u for _, u in visits)
+        page.reload()
+        page.evaluate("window.resumeDownload()")
+        wait_ready(page, cached=True)
+        print("Locked form, stable layout and no progress flash on cached reload OK.")
+        check_storage(page)
+
+        # A hard refresh bypasses even an installed worker. Hold its reply so
+        # we can see the reconnect step, then let the real worker claim the tab.
+        prior = len(visits)
+        session = ctx.new_cdp_session(page)
+        page.add_init_script("""
+            const post = ServiceWorker.prototype.postMessage;
+            ServiceWorker.prototype.postMessage = function (...args) {
+                if (args[0] !== 'claim-reader') return post.apply(this, args);
+                window.connectReader = () => post.apply(this, args);
+            };
+        """)
+        with page.expect_event("load"):
+            session.send("Page.reload", {"ignoreCache": True})
+        page.wait_for_function("!!window.connectReader", timeout=5000)
+        page.locator("#setup .spinner").wait_for(timeout=5000)
+        assert "Connecting" in page.inner_text("#status")
+        assert not page.evaluate("navigator.serviceWorker.controller")
+        assert all(page.is_disabled(selector) for selector in fields)
+        page.evaluate("window.connectReader()")
+        wait_ready(page)
+        assert page.evaluate(
+            "!!navigator.serviceWorker.controller && !window.sawDownload"
+        )
+        assert not any("?install=" in url for _, url in visits[prior:])
+        session.detach()
+        page.evaluate("window.resumeDownload()")
+        print("Hard refresh: reconnects to cached models without downloading OK.")
+
+        # A resumed install must use just the missing bytes for progress and ETA.
+        missing = page.evaluate("""async () => {
+            const packs = await (await fetch('./vendor/packs.json')).json();
+            const cache = await caches.open('read-pack-' + packs.packs.runtime.key);
+            const [path, size] = packs.packs.runtime.files.find(([p]) => p.endsWith('/phonon.js'));
+            await cache.delete(new URL(path, location.href));
+            return size;
+        }""")
+        page.reload()
+        page.locator("#progress").wait_for()
+        assert page.locator("#progress").evaluate("el => el.max") == missing
+        page.evaluate("window.failNextFile = true; window.resumeDownload()")
+        page.locator("#retry").wait_for()
+        assert "speech model" in page.inner_text("#status")
+        assert all(page.is_disabled(selector) for selector in fields)
+        assert page.is_hidden("#progress")
+        page.click("#retry")
+        wait_ready(page)
+        check_storage(page)
+        print("Interrupted download reports the failed step and resumes on Retry.")
+
+        prior = len(visits)
+        for name in [
+            "Tilly",
+            "Old Mortlake",
+            "Delia",
+            "Miles",
+            "Reuben",
+        ]:
+            assert choose(page, name) == name
+        assert not any("?install=" in u for _, u in visits[prior:])
+        print("Phonon voices share one model and switch without extra downloads.")
+        page.route(
+            LINK,
+            lambda route: route.fulfill(
+                body=HTML,
+                headers={
+                    "Access-Control-Allow-Origin": "*",
+                    "Content-Type": "text/html",
+                },
+            ),
+        )
+        page.click("#submit")
+        assert "URL" in page.inner_text("#error")
+        page.fill("#url", LINK)
+        page.fill("#source", "Another story.")
+        page.click("#submit")
+        assert "Choose one" in page.inner_text("#error")
+        page.fill("#source", "")
+        page.press("#url", "Enter")
+        page.locator("#reader").wait_for()
+        assert page.text_content("#title") == "An afternoon walk"
+        assert TEXT in page.inner_text("#copy")
+        assert "Unrelated menu" not in page.inner_text("#copy")
+        page.click("#back")
+        assert not page.input_value("#url") and not page.text_content("#copy")
+        assert page.url == URL
+        check_storage(page)
+        assert not any(method == "POST" for method, _ in visits)
+        print("Automatic pack download and browser-side HTML extraction OK.")
+
+        assert not any("/vendor/pdf/" in path for _, path in visits)
+        pdf_page = ctx.new_page()
+        pdf_page.set_content(f"""<style>body {{ margin: 70px; font: 16px/1.4 serif; }}</style>
+            <h1>An afternoon walk</h1><p>{TEXT}</p>
+            <p>The sun is setting, and the sky is full of colour. The first stars are
+            starting to appear in the darkness.</p>""")
+        pdf = pdf_page.pdf()
+        pdf_page.close()
+        pdf_url = "https://example.org/document"
+        page.route(
+            pdf_url,
+            lambda route: route.fulfill(
+                body=pdf,
+                content_type="application/octet-stream",
+                headers={"Access-Control-Allow-Origin": "*"},
+            ),
+        )
+        # Interrupt after the first four concurrent PDF model ranges. Hold the
+        # retry until we can inspect its starting position and transfer scale.
+        page.evaluate("""() => {
+            const fetch = window.fetch;
+            window.pdfRanges = [];
+            const gate = new Promise(resolve => window.resumePdf = resolve);
+            window.fetch = async (url, options) => {
+                if (String(url).startsWith('https://huggingface.co/PaddlePaddle/')) {
+                    if (window.retryPdf) await gate;
+                    else if (pdfRanges.length >= 4) throw new TypeError('Interrupted PDF download');
+                    pdfRanges.push(options.headers.Range);
+                }
+                return fetch(url, options);
+            };
+        }""")
+        page.fill("#url", pdf_url)
+        page.click("#submit")
+        page.locator("#progress").wait_for()
+        total = page.locator("#progress").evaluate("el => el.max")
+        assert "PDF tools" in page.inner_text("#status")
+        page.locator("#retry").wait_for()
+        assert page.is_hidden("#progress")
+        page.evaluate("window.retryPdf = true")
+        page.click("#retry")
+        page.locator("#progress").wait_for()
+        assert page.locator("#progress").evaluate("el => el.max") == total
+        assert 0 < page.locator("#progress").evaluate("el => el.value") < total
+        assert "MB" in page.inner_text("#amount")
+        page.evaluate("window.resumePdf()")
+        page.locator("#reader:visible, #error:visible").wait_for(timeout=90000)
+        assert page.evaluate("new Set(pdfRanges).size === pdfRanges.length")
+        assert page.is_hidden("#progress")
+        assert page.is_visible("#reader"), page.inner_text("#error")
+        assert TEXT in page.inner_text("#copy")
+        assert any(
+            u.startswith("https://huggingface.co/PaddlePaddle/") and r and not ref
+            for u, r, ref in ranges
+        )
+        assert not any(method == "POST" for method, _ in visits)
+        page.click("#back")
+        check_storage(page)
+        print("Extensionless PDF, on-demand layout model and local text extraction OK.")
+
+        endpoint = URL + "article"
+        origin = URL.rstrip("/")
+        invalid = {"url": "http://127.0.0.1/"}
+        for headers, status in [
+            ({"Origin": "https://unrelated.example"}, 403),
+            ({"Origin": origin, "Sec-Fetch-Site": "same-site"}, 403),
+            ({"Origin": origin}, 422),
+        ]:
+            response = page.request.post(endpoint, data=invalid, headers=headers)
+            assert response.status == status, (status, response.status)
+            assert "no-store" in response.headers["cache-control"]
+            assert "access-control-allow-origin" not in response.headers
+        print("Server rejects cross-origin and private URLs.")
+
+        if os.getenv("LIVE_ARTICLE"):
+            link = "https://samwho.dev/memory-allocation"
+            page.fill("#url", "samwho.dev/memory-allocation#section")
+            with page.expect_response(endpoint) as pending:
+                page.click("#submit")
+            response = pending.value
+            assert response.request.post_data_json == {"url": link}
+            assert response.ok, (response.status, response.text()[:80])
+            assert "no-store" in response.headers["cache-control"]
+            page.locator("#reader").wait_for()
+            assert page.text_content("#title") == "Memory Allocation"
+            assert "One thing that all software" in page.inner_text("#copy")
+            assert visits.count(("POST", endpoint)) == 1
+            page.click("#back")
+            check_storage(page)
+            print(
+                "Real browser CORS failure → streaming relay → local extraction → reader OK."
+            )
+
+        # Run the actual bookmarklet against an article. Simulate a browser
+        # refusing autoplay, then require a real click to resume the same clip.
+        page.goto(URL + "share.html")
+        bookmark = page.get_attribute("#bookmark", "href")
+        assert bookmark.startswith("javascript:")
+        page.add_init_script("""
+            window.Audio = class extends Audio {
+                constructor() { super(); window.clip = this; }
+                play() {
+                    if (!navigator.userActivation.isActive)
+                        return Promise.reject(new DOMException("Tap required", "NotAllowedError"));
+                    return super.play();
+                }
+            };
+        """)
+        page.goto(LINK)
+        page.evaluate("bookmark => { location.href = bookmark; }", bookmark)
+        page.locator("#reader").wait_for()
+        assert page.url == URL
+        assert page.inner_text("#title") == "An afternoon walk"
+        page.wait_for_function(
+            "document.querySelector('#playing').innerText.includes('Tap play')"
+        )
+        src = page.evaluate("clip.src")
+        page.click("#play")
+        page.wait_for_function("!clip.paused && clip.currentTime > 0")
+        assert page.evaluate("clip.src") == src
+        page.reload()
+        wait_ready(page, cached=True)
+        assert not page.input_value("#url") and page.is_hidden("#reader")
+        page.fill("#source", TEXT)
+        page.evaluate(
+            "link => { location.hash = 'url=' + encodeURIComponent(link) }", LINK
+        )
+        page.wait_for_function("!location.hash")
+        assert page.input_value("#source") == TEXT and page.is_hidden("#reader")
+        print("Bookmarklet, blocked autoplay, one-tap playback and clean reload OK.")
+    finally:
+        ctx.close()
+
+    visits.clear()
+    ctx, page = launch(True)
+    try:
+        wait_ready(page, cached=True)
+        assert choose(page, "Spencer") == "Spencer"
+        page.fill("#url", LINK)
+        page.click("#submit")
+        page.locator("#error").wait_for()
+        assert "offline" in page.inner_text("#error")
+        page.fill("#url", "")
+        page.fill("#source", TEXT + "\n\nA second paragraph follows.")
+        page.click("#submit")
+        page.wait_for_function(
+            "window.aligned && !audio.paused && audio.currentTime > 0"
+        )
+        assert not page.inner_text("#playing")
+        assert page.locator("#copy .buffered:has(.spoken)").text_content() == TEXT
+        assert page.is_visible("#word-box.visible")
+        assert page.locator("#follow").count() == 0
+        page.wait_for_function("""() => {
+            const current = document.querySelector('#copy p.current');
+            const p = current?.getBoundingClientRect();
+            const top = document.querySelector('header').getBoundingClientRect().bottom;
+            const bottom = document.querySelector('footer').getBoundingClientRect().top;
+            return p && p.top >= top && p.bottom <= bottom && window.scrollY === 0
+                && current.querySelector('.speaking .spoken');
+        }""")
+        page.wait_for_function(
+            "document.querySelector('#copy .spoken')?.textContent !== 'Reading'"
+        )
+        page.click("#play")
+        assert page.inner_text("#playing") == "Paused"
+        assert page.locator("#copy p.current").count() == 0
+        page.wait_for_selector("#save:visible")
+        assert page.is_hidden("#save-pending")
+        with page.expect_download() as download:
+            page.click("#save")
+        assert download.value.suggested_filename.endswith(".mp3")
+        assert download.value.path().stat().st_size > 1000
+        assert page.locator("#copy .buffered").count() == 2
+        elapsed, total = page.inner_text("#position").split(" / ")
+        assert ":" in elapsed and ":" in total and "≈" not in total
+        page.click("#speed")
+        page.click('#speed-options button[value="4"]')
+        assert page.inner_text("#speed") == "4×"
+        assert page.is_hidden("#speed-options")
+        assert page.evaluate("audio.playbackRate") == 4
+        page.click("#play")
+        page.wait_for_selector('[data-index="1"] .spoken')
+        page.wait_for_function("!audio.paused && audio.currentTime > 0")
+        assert page.evaluate("audio.playbackRate") == 4
+        page.click("#speed")
+        page.click('#speed-options button[value="1"]')
+        page.click("#prev")
+        assert choose(page, "Maeve") == "Maeve"
+        page.wait_for_function("!audio.paused && audio.currentTime > 0")
+        assert not page.inner_text("#playing")
+        assert (
+            page.locator("#copy .buffered:has(.spoken)")
+            .text_content()
+            .startswith("Reading")
+        )
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.reload()
+        wait_ready(page, cached=True)
+        assert not page.input_value("#source") and not page.text_content("#copy")
+        assert page.is_visible("#home")
+        check_storage(page)
+        assert not errors, errors
+        for method, address in visits:
+            if urlparse(address).scheme in ("http", "https"):
+                assert (
+                    method == "GET"
+                    and address.startswith(URL)
+                    and "?install=" not in address
+                ), address
+        print(
+            "Cold offline start, real playback, word alignment, seeking, voice changes and no article persistence OK."
+        )
+    finally:
+        ctx.close()
+
+
+if __name__ == "__main__":
+    with sync_playwright() as p, tempfile.TemporaryDirectory() as temp:
+        check(p.chromium, str(Path(temp).resolve()))
