@@ -35,10 +35,11 @@ Open <http://localhost:8766/> or <http://127.0.0.1:8766/>. Stick to one address:
 
 ## Laravel Cloud
 
-Use an **existing repository** and **process** serving mode, from the repository root. Cloud [detects Laravel Rust](https://laravel.com/cloud/docs/deploy-guides/laravel-rust) from `Cargo.toml`. Include `Cargo.lock`, `extractor/Cargo.lock` and `package-lock.json` in the repository; don't upload generated assets. Use the build commands below (not a static `public/` deployment):
+Use an **existing repository** and **process** serving mode, from the repository root. Cloud [detects Laravel Rust](https://laravel.com/cloud/docs/deploy-guides/laravel-rust) from `Cargo.toml`. Include `Cargo.lock`, `extractor/Cargo.lock` and `package-lock.json` in the repository; don't upload generated assets. Cloud's Rust toolchain does not include rustup, so the build installs the matching WebAssembly standard library from Rust's distribution server and checks its SHA-256. Use these build commands (not a static `public/` deployment):
 
 ```sh
 npm ci --include=dev --no-audit
+sh scripts/install-wasm-target.sh
 npm run build
 cargo build --release --locked
 ```
