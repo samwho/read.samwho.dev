@@ -1,0 +1,17 @@
+[package]
+name = "reader"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", default-features = false }
+futures-util = "0.3"
+laravel-rust = { version = "0.7", default-features = false }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip", "stream"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["net", "sync", "time"] }
+
+[profile.dev]
+debug = false
