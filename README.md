@@ -1,0 +1,79 @@
+# read.samwho.dev
+
+Enter a link in **Article URL** or paste text in the separate text box, then choose a voice (default: Reuben), and press **Read aloud**. Speech and word highlighting run on the device. **New article** and reload discard the current article. There is no account, article library, upload endpoint or inference API.
+
+## How links work
+
+1. The browser fetches the link without cookies or a referrer. If that fails (including CORS), it sends just the URL, **including its query string but not its fragment**, to the same-origin Laravel Rust `POST /article` endpoint. The server streams the document back as non-cacheable, inert bytes without buffering the whole response.
+2. The browser buffers up to 100 MiB and checks for the `%PDF-` signature regardless of URL or MIME type. Otherwise it accepts only HTML/XHTML. [rs-trafilatura](https://crates.io/crates/rs-trafilatura) extracts HTML in a WebAssembly worker. Fetched markup is never displayed or executed.
+3. The first PDF installs an optional ~145 MB checksum-verified pack: [PDF.js](https://mozilla.github.io/pdf.js/), [ONNX Runtime Web](https://onnxruntime.ai/) and [PP-DocLayoutV3](https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_onnx). The browser matches embedded text to predicted prose regions in reading order, one page at a time. Layout errors can omit or reorder text. Scans need OCR and password-protected files aren't supported.
+4. Login walls, JavaScript-only pages and bot challenges may still fail. Pasted text never leaves the browser.
+
+The fallback accepts JSON from the reader's origin, checks HTTP(S) DNS names on default ports only, and rejects credentials, IP literals and non-public DNS results. The connector checks the actual addresses used to connect. Redirects are revalidated, up to four hops. Limits: 100 MiB per document, 100,000 extracted characters, 15 s for upstream headers and 30 s read timeout, three concurrent requests and 12 requests/minute per client IP per process. The app doesn't store links or article text. In-memory rate limits reset on restart and are not shared across replicas.
+
+## Browser bookmarks and iOS Share Sheet
+
+Open [the sharing setup page](http://localhost:8766/share.html) on the preview or `/share.html` on the deployed reader. Drag **Read aloud** to the bookmarks bar or copy the bookmark URL. The bookmark uses the origin of the setup page; recreate it when moving from localhost to HTTPS. Some sites block bookmarklets.
+
+On iPhone, use a Shortcut accepting URLs and Safari Web Pages in the Share Sheet. Get the first URL, URL-encode it once, append it to `https://read.samwho.dev/#url=` and open the result. This needs a reachable HTTPS reader; localhost on the phone is not the development preview. External links open in a browser, not necessarily in the Home Screen app or its storage.
+
+The reader consumes the fragment once, clears it from the current history entry, and requests the article via the normal browser-first flow after setup. It won't replace typed text or an active article. The same privacy rules for article URLs apply, including the server fallback. If audible autoplay is blocked, the first clip stays ready for a tap on **Play**.
+
+## Run locally
+
+Use Rust 1.99+ via rustup and Node 22+ with npm. No Python or GitHub CLI is required to build. From the repository root:
+
+```sh
+npm ci --include=dev --no-audit
+npm run build
+cargo build --locked --release
+export APP_KEY="$(target/release/reader key:generate --show)"
+SERVER_PORT=8766 target/release/reader
+```
+
+Open <http://localhost:8766/> or <http://127.0.0.1:8766/>. Stick to one address: browsers keep separate offline storage for each origin. `web/` contains the frontend source. `components/` contains local copies of samwho.dev’s Lit controls, compiled into the offline shell by esbuild. The build does not require a sibling checkout. `npm run build` compiles `extractor/` with wasm-pack, reads pinned model metadata from `models.json` and creates the service worker inventories under `public/`. Only `public/` is served as static files. Rebuild after frontend changes. An idle home page picks up a compatible update on refresh; if model files change, close all reader windows to activate the new worker. Recompile the server after editing `src/`; extractor changes require only the frontend build.
+
+## Laravel Cloud
+
+Use an **existing repository** and **process** serving mode, from the repository root. Cloud [detects Laravel Rust](https://laravel.com/cloud/docs/deploy-guides/laravel-rust) from `Cargo.toml`. Include `Cargo.lock`, `extractor/Cargo.lock` and `package-lock.json` in the repository; don't upload generated assets. Use the build commands below (not a static `public/` deployment):
+
+```sh
+npm ci --include=dev --no-audit
+npm run build
+cargo build --release --locked
+```
+
+- **Start:** `/var/www/bin/reader` with no arguments. **Health:** `GET /up`.
+- Leave deploy and post-deploy commands empty. No migrations, PHP, database, queue, bucket, Redis or persistent disk are required. The built assets total about 23 MB including local runtimes, PDF tools and compressed runtime chunks, but no model weights. The build needs outbound access to package registries and Rust tools; the running server needs outbound access for public article requests.
+- Cloud supplies `APP_KEY`, `APP_URL`, `APP_ENV`, `APP_DEBUG`, `LARAVEL_CLOUD` and `PORT`. Leave `SERVER_HOST` and `SERVER_PORT` unset: Laravel Rust handles IPv6, proxy headers and SIGTERM. Allow at least 20 s for shutdown. Keep edge cache purging on deploy enabled for service worker updates.
+
+## Offline playback
+
+Wait for the form to unlock before disconnecting. Slow startup steps are shown beneath the logo, with elapsed time for local work. Fast cached starts stay silent. Hard refreshes reconnect to the installed service worker; the reader UI and its dependencies ship together in a content-hashed module to avoid mixing versions.
+
+The first visit transfers about 86 MB: 4 MB of reader assets and 237 KB of speech runtime from the reader, plus 81.5 MB of Phonon weights, tokenizer, catalogue and voice files directly from Hugging Face. The first PDF adds about 136 MB, including 131 MB directly from Hugging Face. No model weights are built, served or proxied by the reader server. Hugging Face and its CDN receive the visitor’s network address and normal browser request metadata (including Origin), but no cookies, referrer, article URL or text from the installer.
+
+`models.json` pins each revision, size, full SHA-256 and ordered 4 MiB range sizes and SHA-256s. To update it, verify the new file against its published hash before computing the per-range hashes. The browser checks the byte count and digest before saving each response, and validates 206 Content-Range for split files. Small files such as voice embeddings use a single GET each. The service worker maps logical local model paths to completed offline responses. The paths are not server assets. If Hugging Face is unreachable, retry when online; there is no server fallback.
+
+Cache Storage contains only app assets and models. Large local runtime files are split into independently gzip-compressed 2 MiB pieces. Up to four pieces or model ranges are fetched concurrently with two automatic retries for transient errors. Verified checkpoints survive reloads and browser restarts. The reader assembles them into one offline response, then drops the checkpoints; allow extra space during assembly. Completed install keys are independent of transport. The progress bar includes restored checkpoints, but rate and ETA exclude them. The rate and time remaining use the lower of two duration-weighted moving averages (2 s and 5 s half-lives), adapted from [hls.js’s bandwidth estimator](https://github.com/video-dev/hls.js/blob/master/src/utils/ewma-bandwidth-estimator.ts). After five seconds without data, the reader shows the stall duration instead of an ETA. After 30 seconds it offers Retry, keeping verified files. Browser storage is best-effort. On iPhone, use Safari → Share → Add to Home Screen, then open the installed app online once; it may not share Safari’s storage. New links need a connection; pasted text works offline.
+
+### Speech and voices
+
+[Phonon 40M Multilingual](https://huggingface.co/gradium/phonon-40m-multilingual) runs locally via [Blixt’s runtime](https://github.com/blixt/phonon/tree/main/phonon-40m) on WebGPU with CPU/WASM fallback. The [converted INT8 weights and tokenizer](https://huggingface.co/blixt/phonon-40m-webgpu) are **noncommercial only ([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/))**. See `vendor/phonon/` for source and notices. All 107 [voices](https://huggingface.co/gradium/phonon-voices) are installed together: 15 British, 15 American, 12 English characters, 15 French, 13 German, 25 Spanish (Spain and Mexico) and 12 Brazilian Portuguese. Pick a voice matching the text language.
+
+`web/voices.js` groups the voices by locale and gender. Reuben is the default. Switching voices requires no further downloads and does not translate text. When upgrading from another model, refresh, close all reader tabs, then reopen online once.
+
+Playback supports 0.8× to 4×. A separate worker runs Phonon’s actual tokenizer on each paragraph and splits above 160 tokens, preferring sentence, clause and word boundaries. The budget leaves room below the 240-token model window and its independent audio duration limit. Blixt returns PCM and attention-derived word timing estimates in one pass. We match normalized words to the visible spans and subtract trimmed leading padding. If the runtime omits timestamps we estimate them using audio energy and word length. No second model is needed. Generation continues in memory, prioritizing the selected passage; completed clips are available for replay and MP3 download until the article closes or the voice changes. Playback uses the browser’s pitch-preserving speed control on completed passages, not partial PCM streaming. In-memory WAV clips are compressed asynchronously using PCM16 differences, separate byte planes and gzip when smaller. Playback and MP3 encoding restore the original bytes, keeping the uncompressed playback URL only for the active passage.
+
+On CPU, cross-origin isolated workers benchmark the codec kernels with up to eight hardware threads, preferring fewer cores when performance is close. Other contexts use one thread. To experiment without changing the UI, add `?temperature=0.25&seed=42` to the reader address. Temperature accepts 0–1 (default 0.3); seed accepts unsigned 32-bit integers (default 1). Invalid values are ignored. These options are not persisted.
+
+## Checks
+
+```sh
+cargo test --locked
+npm test
+uv run tests/browser.py                  # with Chromium and the local preview running
+LIVE_ARTICLE=1 uv run tests/browser.py   # also exercises the real samwho.dev fallback
+```
+
+`READER_URL` overrides the preview URL. The browser check downloads models from Hugging Face and uses a temporary profile, verifies direct extraction and server restrictions, restarts offline, exercises real speech and alignment and checks that the article isn't persisted.
