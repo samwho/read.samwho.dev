@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#fff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0c0a09" media="(prefers-color-scheme: dark)" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Read aloud" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" href="./icon.svg" />
+    <link rel="apple-touch-icon" href="./icon-180.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="stylesheet" href="./controls.css" />
+    <link rel="stylesheet" href="./style.css" />
+    <title>Read aloud · samwho</title>
+  </head>
+  <body>
+    <main>
+      <section id="home">
+        <a href="https://samwho.dev/" class="logo" aria-label="Sam’s homepage">
+          <img src="./keyboard.svg" alt="" width="750" height="700" />
+        </a>
+        <div class="download-slot">
+          <div id="opening" hidden>
+            <span role="status">Opening the reader…</span> <a href="./" hidden>Reload</a>
+          </div>
+          <div id="setup" hidden>
+            <div class="row">
+              <progress class="spinner" aria-labelledby="status"></progress>
+              <span id="status" role="status"></span>
+              <span id="percent"></span>
+              <s-button id="retry" type="button" hidden>Retry</s-button>
+            </div>
+            <s-progress id="progress" label="Offline model download" hidden></s-progress>
+            <div class="row" id="details">
+              <span id="amount"></span>
+              <span id="estimate"></span>
+            </div>
+          </div>
+        </div>
+        <noscript>Enable JavaScript to run the speech model in this browser.</noscript>
+        <form id="input" autocomplete="off" aria-label="Read aloud" novalidate>
+          <label class="sr" for="url">Article URL</label>
+          <s-input>
+            <input
+              slot="control"
+              type="url"
+              id="url"
+              disabled
+              placeholder="Article URL"
+              inputmode="url"
+              enterkeyhint="go"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              aria-describedby="error"
+            />
+          </s-input>
+          <div class="separator">or</div>
+          <label class="sr" for="source">Text to read</label>
+          <s-input>
+            <textarea
+              slot="control"
+              id="source"
+              disabled
+              rows="6"
+              maxlength="100000"
+              placeholder="Paste text here…"
+              spellcheck="false"
+              aria-describedby="error"
+            ></textarea>
+          </s-input>
+          <p role="alert" id="error"></p>
+          <div class="row" id="actions">
+            <s-select id="voice" label="Voice" value="Reuben" disabled>
+              <option value="Reuben">Reuben</option>
+            </s-select>
+            <s-button id="submit" type="submit" variant="info" size="lg" disabled>
+              <svg slot="icon" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M4 10v4m4-8v12m4-15v18m4-14v10m4-7v4" />
+              </svg>
+              Read aloud
+            </s-button>
+          </div>
+        </form>
+      </section>
+      <section id="reader" hidden>
+        <header>
+          <div class="row" id="toolbar">
+            <s-button id="back" appearance="ghost" size="lg">← New article</s-button>
+          </div>
+        </header>
+        <article tabindex="-1" aria-label="Article">
+          <h1 id="title" hidden></h1>
+          <div id="narration">
+            <div id="generation-line" aria-hidden="true">audio generation</div>
+            <div id="word-box" aria-hidden="true"></div>
+            <div id="copy"></div>
+          </div>
+        </article>
+        <footer>
+          <div class="player">
+            <input id="seek" type="range" min="0" value="0" step="any" aria-label="Passage" />
+            <div class="controls">
+              <div class="player-status">
+                <span id="playing" role="status"></span>
+                <button id="retry-generation" hidden>Retry generation</button>
+              </div>
+              <button id="speed" popovertarget="speed-options" aria-label="Playback speed: 1×">1×</button>
+              <button id="prev" aria-label="Previous passage">
+                <svg viewBox="0 0 24 24"><path d="M5 5v14m14-14L9 12l10 7Z" /></svg>
+              </button>
+              <button id="play" class="primary" aria-label="Play">
+                <svg viewBox="0 0 24 24"><path d="M6 4l13 8-13 8Z" /></svg>
+              </button>
+              <button id="next" aria-label="Next passage">
+                <svg viewBox="0 0 24 24"><path d="M19 5v14M5 5l10 7-10 7Z" /></svg>
+              </button>
+              <div class="playback-time">
+                <span id="position"></span>
+                <div id="audio-download">
+                  <button id="save-pending" aria-label="MP3 download status"
+                    popovertarget="save-hint" popovertargetaction="show" aria-expanded="false">
+                    <span class="spinner" aria-hidden="true"></span>
+                  </button>
+                  <div id="save-hint" role="tooltip" popover="auto">
+                    You can download the MP3 once the audio has finished generating.
+                  </div>
+                  <a id="save" download hidden aria-label="Download MP3" title="Download MP3">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M12 3v12m-5-5 5 5 5-5M4 15v3a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/>
+                    </svg>
+                  </a>
+                  <button id="retry-export" hidden>Retry MP3</button>
+                </div>
+              </div>
+            </div>
+            <div id="speed-options" popover="auto" role="group" aria-label="Playback speed">
+              <button value="0.8" aria-pressed="false">0.8×</button>
+              <button value="1" aria-pressed="true">1×</button>
+              <button value="1.15" aria-pressed="false">1.15×</button>
+              <button value="1.3" aria-pressed="false">1.3×</button>
+              <button value="1.5" aria-pressed="false">1.5×</button>
+              <button value="1.75" aria-pressed="false">1.75×</button>
+              <button value="2" aria-pressed="false">2×</button>
+              <button value="2.5" aria-pressed="false">2.5×</button>
+              <button value="3" aria-pressed="false">3×</button>
+              <button value="3.5" aria-pressed="false">3.5×</button>
+              <button value="4" aria-pressed="false">4×</button>
+            </div>
+          </div>
+        </footer>
+      </section>
+    </main>
+    <script type="module">
+      // Give feedback even if the app's own modules are slow or unreachable.
+      const opening = document.getElementById("opening");
+      const slow = setTimeout(() => (opening.hidden = false), 400);
+      const reload = opening.querySelector("a");
+      const stuck = setTimeout(() => (reload.hidden = false), 10000);
+      try {
+        await import("./app.js");
+        opening.hidden = true;
+      } catch (error) {
+        console.error(error);
+        opening.querySelector("span").textContent = "Couldn’t load the reader.";
+        opening.hidden = reload.hidden = false;
+      } finally {
+        clearTimeout(slow);
+        clearTimeout(stuck);
+      }
+    </script>
+  </body>
+</html>
