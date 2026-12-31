@@ -211,11 +211,13 @@ async function download(packs, label, progress) {
       );
       await caches.delete(stage);
     } else {
-      const { data, type } = await transfer(key, pack.key, size, advance, label);
-      report("Verifying");
-      await verify(data, hash, label);
-      report("Saving");
-      await cache.put(key, response(data, size, type));
+      const file = { path: key, length: size };
+      for await (const { data, type } of transfer(file, pack.key, advance, label)) {
+        report("Verifying");
+        await verify(data, hash, label);
+        report("Saving");
+        await cache.put(key, response(data, size, type));
+      }
     }
   }
   report("Checking");
@@ -243,48 +245,44 @@ async function verify(data, hash, label) {
 }
 
 async function fetchParts(parts, cache, key, advance, label) {
-  const todo = parts.filter((part) => !part.done);
   const cancel = new AbortController();
+  async function fetchPart(part, fallback) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const stream = transfer(part, key, advance, label, cancel.signal, fallback);
+        for await (const { target, data } of stream) {
+          await verify(data, target.digest, label);
+          await (target.cache ?? cache).put(
+            target.checkpoint,
+            response(data, target.length, "application/octet-stream"),
+          );
+          target.done = true;
+        }
+        return;
+      } catch (error) {
+        if (
+          cancel.signal.aborted ||
+          attempt >= 2 ||
+          navigator.onLine === false ||
+          error instanceof ReloadRequired ||
+          error.name === "QuotaExceededError"
+        )
+          throw error;
+        await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+      }
+    }
+  }
+
+  // WebKit can drop Range on the CDN redirect. Let one real request establish
+  // whether we can parallelize, rather than starting four full model downloads.
+  const first = parts.find((part) => !part.done);
+  if (first?.range && first.length !== first.range.size) await fetchPart(first, parts);
+
+  const todo = parts.filter((part) => !part.done);
   async function next() {
     while (todo.length) {
       cancel.signal.throwIfAborted();
-      const part = todo.shift();
-      // Retransmitted bytes must not push progress above 100%.
-      let counted = 0,
-        data;
-      for (let attempt = 0; ; attempt++) {
-        let offset = 0;
-        try {
-          ({ data } = await transfer(
-            part.path,
-            key,
-            part.length,
-            (bytes) => {
-              offset += bytes;
-              if (offset > counted) advance(offset - counted);
-              counted = Math.max(counted, offset);
-            },
-            label,
-            cancel.signal,
-            part.range,
-          ));
-          await verify(data, part.digest, label);
-          break;
-        } catch (error) {
-          if (
-            cancel.signal.aborted ||
-            attempt >= 2 ||
-            navigator.onLine === false ||
-            error instanceof ReloadRequired
-          )
-            throw error;
-          await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
-        }
-      }
-      await (part.cache ?? cache).put(
-        part.checkpoint,
-        response(data, part.length, "application/octet-stream"),
-      );
+      await fetchPart(todo.shift());
     }
   }
   const workers = Array.from({ length: Math.min(4, todo.length) }, next);
@@ -320,7 +318,8 @@ function assemble(parts, cache, size) {
   });
 }
 
-async function transfer(path, key, size, advance, label, signal, range) {
+async function* transfer(part, key, advance, label, signal, fallback) {
+  const { path, length: size, range } = part;
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal?.throwIfAborted();
@@ -337,30 +336,48 @@ async function transfer(path, key, size, advance, label, signal, range) {
       signal: controller.signal,
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const full = fallback && res.status === 200 && !res.headers.has("content-range");
     if (
+      !full &&
       range &&
       size !== range.size &&
       (res.status !== 206 ||
         res.headers.get("content-range") !== `bytes ${range.start}-${range.end}/${range.size}`)
     )
       throw new Error("Unexpected model range response");
-    const data = new Uint8Array(size);
-    let offset = 0;
+
+    // A full response starts at byte zero, even if we requested a later range
+    // to resume. Consume saved spans without rewriting or counting them again.
+    const targets = full ? fallback : [part];
     const reader = res.body.getReader();
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      clearTimeout(idle);
-      idle = setTimeout(abort, 30000);
-      data.set(value, offset);
-      offset += value.byteLength;
-      advance(value.byteLength);
+    let pending = new Uint8Array();
+    for (const target of targets) {
+      const data = target.done ? null : new Uint8Array(target.length);
+      let offset = 0;
+      while (offset < target.length) {
+        if (!pending.length) {
+          const { value, done } = await reader.read();
+          if (done) throw new Error("Incomplete response");
+          clearTimeout(idle);
+          idle = setTimeout(abort, 30000);
+          pending = value;
+        }
+        const n = Math.min(pending.length, target.length - offset);
+        data?.set(pending.subarray(0, n), offset);
+        pending = pending.subarray(n);
+        offset += n;
+        // A retry may replay part of a checkpoint that wasn't saved yet.
+        if (data && offset > (target.counted ?? 0)) {
+          advance(offset - (target.counted ?? 0));
+          target.counted = offset;
+        }
+      }
+      if (target === targets.at(-1) && (pending.length || !(await reader.read()).done))
+        throw new Error("Oversized response");
+      if (data) yield { target, data, type: res.headers.get("Content-Type") };
     }
-    if (offset !== size) throw new Error("Incomplete response");
-    return { data, type: res.headers.get("Content-Type") };
   } catch (cause) {
     const reason = controller.signal.aborted ? "stalled" : "failed";
-    controller.abort();
     const source = range ? " from Hugging Face" : "";
     throw new Error(
       `Download of ${label}${source} ${reason}. Check your connection and retry to resume.`,
@@ -369,6 +386,7 @@ async function transfer(path, key, size, advance, label, signal, range) {
       },
     );
   } finally {
+    controller.abort();
     clearTimeout(idle);
     signal?.removeEventListener("abort", abort);
   }

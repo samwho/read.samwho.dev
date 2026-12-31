@@ -362,16 +362,23 @@ def check(browser, profile):
                 headers={"Access-Control-Allow-Origin": "*"},
             ),
         )
-        # Interrupt after the first four concurrent PDF model ranges. Hold the
-        # retry until we can inspect its starting position and transfer scale.
+        # Wait for all four workers to ask for more work before interrupting.
+        # The initial range probe finishes before the parallel requests start,
+        # so the fifth request alone doesn't imply four saved checkpoints.
         page.evaluate("""() => {
             const fetch = window.fetch;
             window.pdfRanges = [];
+            window.blockedPdf = 0;
+            const failure = new Promise(resolve => window.interruptPdf = resolve);
             const gate = new Promise(resolve => window.resumePdf = resolve);
             window.fetch = async (url, options) => {
                 if (String(url).startsWith('https://huggingface.co/PaddlePaddle/')) {
                     if (window.retryPdf) await gate;
-                    else if (pdfRanges.length >= 4) throw new TypeError('Interrupted PDF download');
+                    else if (pdfRanges.length >= 4) {
+                        window.blockedPdf++;
+                        await failure;
+                        throw new TypeError('Interrupted PDF download');
+                    }
                     pdfRanges.push(options.headers.Range);
                 }
                 return fetch(url, options);
@@ -382,6 +389,8 @@ def check(browser, profile):
         page.locator("#progress").wait_for()
         total = page.locator("#progress").evaluate("el => el.max")
         assert "PDF tools" in page.inner_text("#status")
+        page.wait_for_function("window.blockedPdf === 4", timeout=90000)
+        page.evaluate("window.interruptPdf()")
         page.locator("#retry").wait_for()
         assert page.is_hidden("#progress")
         page.evaluate("window.retryPdf = true")

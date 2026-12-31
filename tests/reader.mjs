@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
+import { installPdf, ReloadRequired } from "../web/storage.js";
 import { pageBlocks } from "../web/pdf.js";
 import { readDocument, passages, importArticle, sharedLink } from "../web/articles.js";
 import { wordFrame, wordStarts, estimate, trimPadding } from "../web/timing.js";
@@ -7,6 +9,57 @@ import { DownloadEstimate } from "../web/download.js";
 import { ArticleClock } from "../web/clock.js";
 import { compressClip, restoreClip } from "../web/clips.js";
 import { speechSettings, encodeWav } from "../web/player.js";
+
+test("a CDN that ignores Range streams verified checkpoints and resumes at the first gap", async (t) => {
+  const hash = (s) => createHash("sha256").update(s).digest("hex");
+  const pack = {
+    key: "test",
+    files: [["model.bin", 8, "model"]],
+    remote: { model: "https://example.org/model.bin" },
+    chunks: { model: ["abc", "def", "gh"].map((s) => [s.length, hash(s)]) },
+  };
+  const stores = new Map();
+  const original = globalThis.caches;
+  t.after(() => {
+    if (original) globalThis.caches = original;
+    else delete globalThis.caches;
+  });
+  globalThis.caches = {
+    open(name) {
+      if (!stores.has(name)) stores.set(name, new Map());
+      const store = stores.get(name);
+      return {
+        keys: () => Array.from(store.keys(), (url) => ({ url })),
+        match: (url) => store.get(url),
+        put: (url, response) => store.set(url, response),
+      };
+    },
+    delete: (name) => stores.delete(name),
+  };
+
+  const requests = [];
+  t.mock.method(globalThis, "fetch", (_, options) => {
+    requests.push(options.headers.Range);
+    // The first response crosses a checkpoint boundary, then fails verification.
+    const pieces = requests.length === 1 ? ["abcd", "XXgh"] : ["ab", "cdefg", "h"];
+    return new Response(ReadableStream.from(pieces.map((s) => new TextEncoder().encode(s))));
+  });
+  const progress = [];
+  const track = (_, bytes) => progress.push(bytes);
+  const install = () => installPdf(pack, track, () => {});
+  await assert.rejects(install, ReloadRequired);
+  const partial = stores.get("read-parts-test-model");
+  assert.equal(partial.size, 1);
+  const saved = [...partial.values()][0];
+  progress.length = 0;
+  await install();
+  assert.deepEqual(requests, ["bytes=0-2", "bytes=3-5"]);
+  assert.equal([...partial.values()][0], saved);
+  assert.equal(progress[0], 3);
+  assert.equal(Math.max(...progress), 8);
+  assert.equal(await [...stores.get("read-pack-test").values()][0].text(), "abcdefgh");
+  assert.equal(stores.has("read-parts-test-model"), false);
+});
 
 test("sampling overrides preserve defaults, zero and unsigned seed limits", () => {
   assert.deepEqual(speechSettings(""), {});
