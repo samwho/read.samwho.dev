@@ -11,7 +11,9 @@ Enter a link in **Article URL** or paste text in the separate text box, then cho
 
 The fallback accepts JSON from the reader's origin, checks HTTP(S) DNS names on default ports only, and rejects credentials, IP literals and non-public DNS results. The connector checks the actual addresses used to connect. Redirects are revalidated, up to four hops. Limits: 100 MiB per document, 100,000 extracted characters, 15 s for upstream headers and 30 s read timeout, three concurrent requests and 12 requests/minute per client IP per process. The app doesn't store links or article text. In-memory rate limits reset on restart and are not shared across replicas.
 
-## Browser bookmarks and iOS Share Sheet
+## Sharing links and text
+
+Install Read aloud in a browser that supports Web Share Target (for example, Chrome on Android). Share a public article URL or selected text and choose **Read aloud**. The service worker handles the form POST to `./share` locally and redirects to the reader with a one-use fragment. A standalone HTTP(S) link goes through the same validation as a bookmark; shared prose stays local, even if it contains links. Text works offline once setup is complete.
 
 Open [the sharing setup page](http://localhost:8766/share.html) on the preview or `/share.html` on the deployed reader. Drag **Read aloud** to the bookmarks bar or copy the bookmark URL. The bookmark uses the origin of the setup page; recreate it when moving from localhost to HTTPS. Some sites block bookmarklets.
 

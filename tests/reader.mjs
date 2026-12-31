@@ -3,7 +3,7 @@ import test from "node:test";
 import { createHash } from "node:crypto";
 import { installPdf, ReloadRequired } from "../web/storage.js";
 import { pageBlocks } from "../web/pdf.js";
-import { readDocument, passages, importArticle, sharedLink } from "../web/articles.js";
+import { readDocument, passages, importArticle, sharedInput, sharedLink } from "../web/articles.js";
 import { wordFrame, wordStarts, estimate, trimPadding } from "../web/timing.js";
 import { DownloadEstimate } from "../web/download.js";
 import { ArticleClock } from "../web/clock.js";
@@ -228,6 +228,20 @@ test("shortcut links preserve query parameters and reject unsafe automatic reque
     "https://example.org/" + "a".repeat(4096),
   ])
     assert.throws(() => sharedLink(link(value)), /public/);
+});
+
+test("share targets distinguish standalone Android links from shared prose", () => {
+  const url = "https://example.org/hello?a=b+c&next=%23";
+  const hash = (fields) => "#" + new URLSearchParams(fields);
+  assert.deepEqual(sharedInput(hash({ url })), { url, text: "" });
+  assert.deepEqual(sharedInput(hash({ text: url + "#top" })), { url, text: "" });
+  const text = "Look here: " + url + "\n\nMore text & ☕.";
+  assert.deepEqual(sharedInput(hash({ text })), { url: "", text });
+  assert.throws(() => sharedInput(hash({ text: "http://localhost/private" })), /public/);
+  assert.throws(() => sharedInput(hash({ url: "javascript:alert(1)" })), /public/);
+  assert.throws(() => sharedInput("#text=one&text=two"));
+  assert.throws(() => sharedInput("#share-error=length"), /100,000/);
+  assert.throws(() => sharedInput("#share-error=invalid"));
 });
 
 test("pasted text stays local, including embedded URLs", async (t) => {

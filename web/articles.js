@@ -47,13 +47,30 @@ function publicLink(target) {
 // a click. Accept only one complete, public HTTP(S) article URL.
 export function sharedLink(hash) {
   const params = new URLSearchParams(hash.slice(1));
-  const raw = params.get("url");
-  if (params.size === 1 && /^https?:\/\/\S+$/i.test(raw) && URL.canParse(raw)) {
+  return validateSharedUrl(params.size === 1 ? params.get("url") : null);
+}
+
+function validateSharedUrl(raw) {
+  if (/^https?:\/\/\S+$/i.test(raw) && URL.canParse(raw)) {
     const target = new URL(raw);
     target.hash = "";
     if (!target.username && !target.password && publicLink(target)) return target.href;
   }
   throw new Error("Share a single public HTTP or HTTPS article link.");
+}
+
+// Android often puts a shared URL in the text field. Only promote a
+// standalone link; prose containing links must stay local like pasted text.
+export function sharedInput(hash) {
+  if (hash.startsWith("#url=")) return { url: sharedLink(hash), text: "" };
+  const params = new URLSearchParams(hash.slice(1));
+  const text = params.get("text")?.trim();
+  if (params.get("share-error") === "length" || text?.length > 100000)
+    throw new Error("Please keep articles under 100,000 characters.");
+  if (params.size !== 1 || !text) throw new Error("Share an article link or some text.");
+  if (/^https?:\/\/\S+$/i.test(text))
+    return { url: validateSharedUrl(text), text: "" };
+  return { url: "", text };
 }
 
 async function fetchArticle(target, report) {

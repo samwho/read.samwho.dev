@@ -1,5 +1,5 @@
 import "../components/index.ts";
-import { importArticle, sharedLink } from "./articles.js";
+import { importArticle, sharedInput } from "./articles.js";
 import { loading } from "./loading.js";
 import { checkForUpdate, installPdf, installPacks, startOffline } from "./storage.js";
 import { groups } from "./voices.js";
@@ -24,7 +24,7 @@ const submit = $("submit");
 const voice = $("voice");
 const source = $("source");
 let inventory;
-let pendingLink;
+let pendingShare;
 
 const seek = $("seek");
 const save = $("save");
@@ -175,8 +175,9 @@ async function prepare() {
     await installPacks(packs, task.download, task.report);
     task.finish();
     for (const field of [url, source, voice, submit]) field.removeAttribute("disabled");
-    if (pendingLink && url.value === pendingLink && !source.value) form.requestSubmit();
-    pendingLink = null;
+    if (pendingShare && url.value === pendingShare.url && source.value === pendingShare.text)
+      form.requestSubmit();
+    pendingShare = null;
   } catch (error) {
     task.finish(error, prepare);
   }
@@ -303,7 +304,7 @@ $("back").onclick = () => {
   url.focus({ preventScroll: true });
 };
 window.addEventListener("pagehide", () => {
-  pendingLink = null;
+  pendingShare = null;
   source.value = url.value = "";
   if (!$("reader").hidden) closeArticle();
 });
@@ -379,21 +380,23 @@ form.onsubmit = async (event) => {
 
 // The fragment stays out of HTTP requests. Consume it once, before any
 // setup downloads, so a reload doesn't reopen an article or repeat a fetch.
-function receiveLink() {
+function receiveShare() {
   const hash = location.hash;
-  if (!hash.startsWith("#url=")) return;
+  if (!/^#(url|text|share-error)=/.test(hash)) return;
   history.replaceState(history.state, "", location.pathname + location.search);
   if (window !== window.top || $("home").hidden || submit.loading || url.value || source.value)
     return;
   try {
-    url.value = sharedLink(hash);
-    if (submit.disabled) pendingLink = url.value;
+    const input = sharedInput(hash);
+    url.value = input.url;
+    source.value = input.text;
+    if (submit.disabled) pendingShare = { url: url.value, text: source.value };
     else form.requestSubmit();
   } catch (error) {
     $("error").textContent = error.message;
   }
 }
 
-window.addEventListener("hashchange", receiveLink);
-receiveLink();
+window.addEventListener("hashchange", receiveShare);
+receiveShare();
 prepare();

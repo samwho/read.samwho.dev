@@ -57,8 +57,37 @@ self.addEventListener("message", (event) => {
   if (event.data === "claim-reader") event.waitUntil(self.clients.claim());
 });
 
+// The installed app receives a form submission. Redirect to a clean GET
+// with a one-use fragment, not a query string, a cache entry or a server POST.
+async function receiveShare(request) {
+  const destination = new URL(root);
+  try {
+    const form = await request.formData();
+    const fields = ["url", "text", "title"];
+    for (const name of fields) {
+      const values = form.getAll(name);
+      if (values.length > 1 || (values.length && typeof values[0] !== "string")) {
+        throw new Error("Invalid share");
+      }
+    }
+    const link = form.get("url")?.trim();
+    const text = form.get("text")?.trim() || form.get("title")?.trim();
+    const value = link || text;
+    if (!value) throw new Error("Empty share");
+    if (value.length > 100000) destination.hash = "share-error=length";
+    else destination.hash = new URLSearchParams(link ? { url: link } : { text }).toString();
+  } catch {
+    destination.hash = "share-error=invalid";
+  }
+  return Response.redirect(destination, 303);
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
+  if (request.method === "POST" && request.mode === "navigate" && request.url === url("share")) {
+    event.respondWith(receiveShare(request));
+    return;
+  }
   if (request.method !== "GET" || !request.url.startsWith(root)) return;
   // Installation fetches are already verified and cached by the page.
   // Let the browser stream them directly instead of proxying through this worker.

@@ -173,6 +173,27 @@ def check(browser, profile):
         page.wait_for_function("!document.querySelector('#submit').disabled")
         return page.input_value("#voice select")
 
+    def share(page, fields):
+        # Submit the installed app's actual manifest fields as a navigation.
+        with page.expect_navigation() as navigation:
+            page.evaluate("""async fields => {
+                const manifest = await (await fetch('./manifest.webmanifest')).json();
+                const { action, method, enctype, params } = manifest.share_target;
+                const form = document.createElement('form');
+                Object.assign(form, { action, method, enctype });
+                for (const [name, value] of Object.entries(fields)) {
+                    const field = document.createElement('textarea');
+                    field.name = params[name];
+                    field.value = value;
+                    form.append(field);
+                }
+                document.body.append(form);
+                form.submit();
+            }""", fields)
+        assert navigation.value.from_service_worker
+        page.locator("#reader").wait_for()
+        assert page.url == URL
+
     def check_storage(page):
         assert page.evaluate(
             "async () => (await indexedDB.databases()).length === 0 && !localStorage.length && !sessionStorage.length"
@@ -484,6 +505,17 @@ def check(browser, profile):
         page.wait_for_function("!location.hash")
         assert page.input_value("#source") == TEXT and page.is_hidden("#reader")
         print("Bookmarklet, blocked autoplay, one-tap playback and clean reload OK.")
+
+        share(page, {"url": LINK, "title": "Shared page", "text": "Description"})
+        assert page.inner_text("#title") == "An afternoon walk"
+        page.click("#back")
+        share(page, {"text": LINK})
+        assert page.inner_text("#title") == "An afternoon walk"
+        page.click("#back")
+        share(page, {"text": "Shared text & punctuation. See " + LINK})
+        assert page.inner_text("#copy") == "Shared text & punctuation. See " + LINK
+        check_storage(page)
+        print("Web Share Target accepts links and text without retaining the share.")
     finally:
         ctx.close()
 
