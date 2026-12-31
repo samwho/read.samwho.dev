@@ -1,0 +1,375 @@
+export class ReloadRequired extends Error {}
+
+// A forced refresh bypasses the worker for this navigation, even if every
+// model is cached. Registering an already active worker won't fire activate.
+async function connect(report) {
+  const workers = navigator.serviceWorker;
+  const script = new URL("./sw.js", import.meta.url).href;
+  const controlled = () => workers.controller?.scriptURL === script;
+  const update = () => {
+    if (navigator.onLine)
+      workers
+        .getRegistration()
+        .then((reg) => reg?.update())
+        .catch(() => {});
+  };
+  if (controlled()) {
+    update(); // Never block a cached launch on the network.
+    return;
+  }
+
+  report("Connecting to the offline reader…");
+  let registration = await workers.getRegistration();
+  const reconnect = registration?.active?.scriptURL === script;
+  if (!reconnect) {
+    report("Starting the offline reader…");
+    try {
+      registration = await workers.register(script, { updateViaCache: "none" });
+    } catch {
+      throw new Error("Couldn’t start the reader. Check your connection and allow site storage.");
+    }
+    report("Saving the reader for offline use…");
+  }
+  if (controlled()) return;
+
+  await new Promise((resolve, reject) => {
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    const timeout = setTimeout(
+      () =>
+        finish(
+          reconnect
+            ? new ReloadRequired(
+                "The offline reader didn’t respond. Try a normal reload, not a hard refresh.",
+              )
+            : new Error("Saving the offline reader timed out. Check your connection and retry."),
+        ),
+      reconnect ? 8000 : 60000,
+    );
+    function finish(error) {
+      clearTimeout(timeout);
+      listeners.abort();
+      if (error) reject(error);
+      else resolve();
+    }
+    workers.addEventListener(
+      "controllerchange",
+      () => {
+        if (controlled()) finish();
+      },
+      { signal },
+    );
+    if (reconnect) {
+      registration.active.postMessage("claim-reader");
+      update(); // An older worker might not understand claim-reader yet.
+    } else {
+      registration.installing?.addEventListener(
+        "statechange",
+        (event) => {
+          if (event.target.state === "redundant")
+            finish(new Error("Couldn’t save the reader. Check your connection and free space."));
+        },
+        { signal },
+      );
+    }
+  });
+}
+
+export async function startOffline(report) {
+  if (!isSecureContext || !navigator.serviceWorker || !window.caches) {
+    throw new Error("Open the reader over HTTPS or localhost to enable offline speech.");
+  }
+  await connect(report);
+  report("Opening the model list…");
+  try {
+    const response = await fetch("./vendor/packs.json", { signal: AbortSignal.timeout(15000) });
+    if (response.ok) {
+      const { packs } = await response.json();
+      if (packs?.runtime && packs.phonon) return packs;
+    }
+  } catch {
+    // A missing or unreadable shell needs a reload, not another pack download.
+  }
+  throw new ReloadRequired("Couldn’t open the model list. Reconnect and reload the reader.");
+}
+
+const cacheName = (pack) => "read-pack-" + pack.key;
+const url = (path) => new URL(path, import.meta.url).href;
+
+// Count cached files before measuring transfer speed. A resumed download
+// should neither count a cache hit as a burst nor include it in the ETA.
+async function missing(pack) {
+  const cache = await caches.open(cacheName(pack));
+  const keys = new Set((await cache.keys()).map((request) => request.url));
+  return pack.files.filter(([path]) => !keys.has(url(path)));
+}
+
+export async function installPacks(packs, progress, report) {
+  report("Checking saved speech model…");
+  await install([packs.runtime, packs.phonon], "speech model", progress);
+}
+
+export async function installPdf(pack, progress, report) {
+  report("Checking saved PDF tools…");
+  await install([pack], "PDF tools", progress);
+}
+
+// Serialize competing tabs, not the connections within one transfer. Recheck
+// inside the lock: another tab may have just finished the entire installation.
+function install(packs, label, progress) {
+  const run = () => download(packs, label, progress);
+  return navigator.locks ? navigator.locks.request("reader:" + label, run) : run();
+}
+
+async function download(packs, label, progress) {
+  const jobs = [];
+  const singles = [];
+  let total = 0,
+    received = 0;
+  for (const pack of packs) {
+    const files = await missing(pack);
+    if (!files.length) continue;
+    const cache = await caches.open(cacheName(pack));
+    for (const [path, size, hash] of files) {
+      const key = url(path);
+      const remote = pack.remote?.[hash];
+      const chunks = (remote || typeof DecompressionStream === "function") && pack.chunks?.[hash];
+      if (remote && !chunks)
+        throw new ReloadRequired("Missing model download details. Reload the reader.");
+      if (!chunks) {
+        total += size;
+        jobs.push({ pack, cache, key, size, hash });
+        continue;
+      }
+      // Small remote assets (voices, tokenizer and catalogue) are one
+      // verified response each. Save them directly, four at a time.
+      if (remote && chunks.length === 1) {
+        singles.push({
+          path: remote,
+          checkpoint: key,
+          length: size,
+          digest: hash,
+          range: { start: 0, end: size - 1, size },
+          cache,
+        });
+        total += size;
+        continue;
+      }
+      const stage = "read-parts-" + pack.key + "-" + hash;
+      const partial = await caches.open(stage);
+      const saved = new Set((await partial.keys()).map((request) => request.url));
+      let start = 0;
+      const parts = chunks.map(([length, digest], index) => {
+        const path = remote || url("vendor/chunks/" + hash + "/" + index + ".bin");
+        const range = remote ? { start, end: start + length - 1, size } : null;
+        start += length;
+        // A rebuild may change the compressed representation of the same model.
+        const checkpoint = url("vendor/chunks/" + hash + "/" + index + "-" + digest);
+        const done = saved.has(checkpoint);
+        total += length;
+        if (done) received += length;
+        return { path, checkpoint, done, length, digest, range };
+      });
+      jobs.push({ pack, cache, key, size, stage, partial, parts });
+    }
+  }
+  if (!jobs.length && !singles.length) return;
+  // When resuming a split file, keep the same scale as a clean install,
+  // including files that finished before the interruption.
+  if (received) {
+    const saved = packs
+      .flatMap((pack) =>
+        pack.files.map(
+          ([, size, hash]) => pack.chunks?.[hash]?.reduce((n, [bytes]) => n + bytes, 0) ?? size,
+        ),
+      )
+      .reduce((n, bytes) => n + bytes, 0);
+    received += saved - total;
+    total = saved;
+  }
+  const report = (phase) => progress(label, received, total, phase);
+  const advance = (bytes) => {
+    received += bytes;
+    report();
+  };
+  report();
+  if (singles.length) await fetchParts(singles, null, null, advance, label);
+  for (const job of jobs) {
+    const { pack, cache, key, size, hash, stage, partial, parts } = job;
+    if (parts) {
+      await fetchParts(parts, partial, pack.key, advance, label);
+      report("Saving");
+      // Assemble in order without allocating another model-sized buffer.
+      const body = assemble(parts, partial, size);
+      await cache.put(
+        key,
+        response(
+          body,
+          size,
+          key.endsWith(".wasm") ? "application/wasm" : "application/octet-stream",
+        ),
+      );
+      await caches.delete(stage);
+    } else {
+      const { data, type } = await transfer(key, pack.key, size, advance, label);
+      report("Verifying");
+      await verify(data, hash, label);
+      report("Saving");
+      await cache.put(key, response(data, size, type));
+    }
+  }
+  report("Checking");
+  for (const pack of packs) {
+    if ((await missing(pack)).length)
+      throw new Error("Not enough storage. Free some space, then retry.");
+  }
+}
+
+function response(body, size, type) {
+  return new Response(body, {
+    headers: {
+      "Content-Type": type,
+      "Content-Length": String(size),
+      "Cross-Origin-Embedder-Policy": "require-corp",
+      "Cross-Origin-Resource-Policy": "same-origin",
+    },
+  });
+}
+
+async function verify(data, hash, label) {
+  const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  if (Array.from(sum, (b) => b.toString(16).padStart(2, "0")).join("") !== hash)
+    throw new ReloadRequired(`Couldn’t verify ${label}. Reload to get matching files.`);
+}
+
+async function fetchParts(parts, cache, key, advance, label) {
+  const todo = parts.filter((part) => !part.done);
+  const cancel = new AbortController();
+  async function next() {
+    while (todo.length) {
+      cancel.signal.throwIfAborted();
+      const part = todo.shift();
+      // Retransmitted bytes must not push progress above 100%.
+      let counted = 0,
+        data;
+      for (let attempt = 0; ; attempt++) {
+        let offset = 0;
+        try {
+          ({ data } = await transfer(
+            part.path,
+            key,
+            part.length,
+            (bytes) => {
+              offset += bytes;
+              if (offset > counted) advance(offset - counted);
+              counted = Math.max(counted, offset);
+            },
+            label,
+            cancel.signal,
+            part.range,
+          ));
+          await verify(data, part.digest, label);
+          break;
+        } catch (error) {
+          if (
+            cancel.signal.aborted ||
+            attempt >= 2 ||
+            navigator.onLine === false ||
+            error instanceof ReloadRequired
+          )
+            throw error;
+          await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+        }
+      }
+      await (part.cache ?? cache).put(
+        part.checkpoint,
+        response(data, part.length, "application/octet-stream"),
+      );
+    }
+  }
+  const workers = Array.from({ length: Math.min(4, todo.length) }, next);
+  try {
+    await Promise.all(workers);
+  } catch (error) {
+    cancel.abort();
+    await Promise.allSettled(workers);
+    throw error;
+  }
+}
+
+function assemble(parts, cache, size) {
+  let index = 0,
+    bytes = 0;
+  return new ReadableStream({
+    async pull(controller) {
+      if (index === parts.length) {
+        if (bytes !== size) throw new Error("Incomplete model");
+        controller.close();
+        return;
+      }
+      const { checkpoint, range } = parts[index++];
+      const saved = await cache.match(checkpoint);
+      if (!saved) throw new Error("Missing model checkpoint");
+      const decoded = range
+        ? saved
+        : new Response(saved.body.pipeThrough(new DecompressionStream("gzip")));
+      const chunk = new Uint8Array(await decoded.arrayBuffer());
+      bytes += chunk.length;
+      controller.enqueue(chunk);
+    },
+  });
+}
+
+async function transfer(path, key, size, advance, label, signal, range) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal?.throwIfAborted();
+  signal?.addEventListener("abort", abort, { once: true });
+  let idle = setTimeout(abort, 30000);
+  try {
+    // Follow Hugging Face's signed CDN redirect afresh on each attempt.
+    // Don't forward credentials, a referrer, or any article data.
+    const res = await fetch(range ? path : path + "?install=" + key, {
+      cache: "no-store",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      headers: range && size !== range.size ? { Range: `bytes=${range.start}-${range.end}` } : {},
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (
+      range &&
+      size !== range.size &&
+      (res.status !== 206 ||
+        res.headers.get("content-range") !== `bytes ${range.start}-${range.end}/${range.size}`)
+    )
+      throw new Error("Unexpected model range response");
+    const data = new Uint8Array(size);
+    let offset = 0;
+    const reader = res.body.getReader();
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      clearTimeout(idle);
+      idle = setTimeout(abort, 30000);
+      data.set(value, offset);
+      offset += value.byteLength;
+      advance(value.byteLength);
+    }
+    if (offset !== size) throw new Error("Incomplete response");
+    return { data, type: res.headers.get("Content-Type") };
+  } catch (cause) {
+    const reason = controller.signal.aborted ? "stalled" : "failed";
+    controller.abort();
+    const source = range ? " from Hugging Face" : "";
+    throw new Error(
+      `Download of ${label}${source} ${reason}. Check your connection and retry to resume.`,
+      {
+        cause,
+      },
+    );
+  } finally {
+    clearTimeout(idle);
+    signal?.removeEventListener("abort", abort);
+  }
+}

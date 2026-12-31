@@ -1,0 +1,49 @@
+// Duration-weighted fast and slow EWMAs, as in hls.js's bandwidth estimator.
+// Use the lower rate: respond quickly to slowdowns without promising an
+// implausible finish time on the strength of a single burst.
+export class DownloadEstimate {
+  constructor(now, saved = 0) {
+    this.start = this.last = this.active = now;
+    this.bytes = saved;
+    this.fast = this.slow = 0;
+  }
+
+  // Sample cumulative network bytes on a timer, not once per stream chunk.
+  sample(now, bytes, total) {
+    if (bytes >= total) return "Finishing…";
+    if (bytes > this.bytes) this.active = now;
+    if (now - this.active >= 5000) {
+      this.start = this.last = now;
+      this.fast = this.slow = 0;
+      return "Waiting for data…";
+    }
+
+    const elapsed = (now - this.last) / 1000;
+    if (elapsed >= 0.5) {
+      const rate = (bytes - this.bytes) / elapsed;
+      this.fast += (rate - this.fast) * (1 - 2 ** (-elapsed / 2));
+      this.slow += (rate - this.slow) * (1 - 2 ** (-elapsed / 5));
+      this.last = now;
+      this.bytes = bytes;
+    }
+    // Normalize the initial weights rather than assuming a zero starting rate.
+    const age = (this.last - this.start) / 1000;
+    if (age < 1 || !this.fast) return "Estimating…";
+    const speed = Math.min(this.fast / (1 - 2 ** (-age / 2)), this.slow / (1 - 2 ** (-age / 5)));
+    const rate =
+      speed >= 1e6
+        ? (speed / 1e6).toFixed(1) + " MB/s"
+        : Math.max(1, Math.round(speed / 1000)) + " kB/s";
+    return rate + " · " + remaining((total - bytes) / speed) + " left";
+  }
+}
+
+function remaining(seconds) {
+  if (seconds < 1) return "<1s";
+  if (seconds < 60) return Math.ceil(seconds) + "s";
+  // Round longer estimates so individual chunks don't churn the countdown.
+  const rounded = Math.round(seconds / 5) * 5;
+  const minutes = Math.floor(rounded / 60);
+  if (minutes >= 60) return Math.floor(minutes / 60) + "h " + (minutes % 60) + "m";
+  return minutes + "m" + (rounded % 60 ? " " + (rounded % 60) + "s" : "");
+}
