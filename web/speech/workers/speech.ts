@@ -15,7 +15,10 @@ self.onmessage = async ({
       if (adapter && !adapter.info?.isFallbackAdapter) delegate = "GPU";
       engine = await Phonon.load({
         backend: delegate === "GPU" ? "webgpu" : "cpu",
-        threads: self.crossOriginIsolated ? Math.min(8, navigator.hardwareConcurrency || 1) : 1,
+        // Leave two logical cores available for the browser and other work when possible.
+        threads: self.crossOriginIsolated
+          ? Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 1) - 2))
+          : 1,
       });
     }
     stage = "generate speech";

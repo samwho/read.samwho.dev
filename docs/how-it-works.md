@@ -66,7 +66,7 @@ On browsers that can stream MP3 through ManagedMediaSource or MediaSource, playb
 
 Keep the tab open. If you switch apps or lock the screen, the OS may still suspend generation; playback can continue until the buffer runs out. ManagedMediaSource playback is local only (no AirPlay alternative for the generated stream). The reader requests a playback audio session and supplies the title, author (if available), icon and controls to the device's media session. Returning to the tab resyncs the text to the native playback clock.
 
-On CPU, cross-origin isolated workers benchmark the codec kernels with up to eight hardware threads, preferring fewer cores when performance is close. Other contexts use one thread. To experiment without changing the UI, add `?temperature=0.25&seed=42` to the reader address. Temperature accepts 0–1 (default 0.3); seed accepts unsigned 32-bit integers (default 1). Invalid values are ignored. These options are not persisted.
+On CPU, cross-origin isolated workers use one to eight inference threads, aiming to leave two logical cores available for other work. The codec benchmarks its kernels within that limit, preferring fewer threads when performance is close. Other contexts use one thread. To experiment without changing the UI, add `?temperature=0.25&seed=42` to the reader address. Temperature accepts 0–1 (default 0.3); seed accepts unsigned 32-bit integers (default 1). Invalid values are ignored. These options are not persisted.
 
 ## Laravel Cloud
 
