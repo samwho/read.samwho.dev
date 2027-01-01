@@ -88,6 +88,20 @@ form,
   align-items: center;
   min-block-size: 5rem;
 }
+.download-slot > * {
+  grid-area: 1 / 1;
+}
+#intro {
+  max-width: 60ch;
+  margin: 0.5rem auto 1.5rem;
+  color: var(--secondary);
+  font-size: var(--font-size-small);
+  text-wrap: balance;
+}
+#opening:not([hidden]) ~ #intro,
+#setup:not([hidden]) ~ #intro {
+  visibility: hidden;
+}
 form:has(:not(:defined)) {
   visibility: hidden;
 }
