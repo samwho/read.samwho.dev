@@ -23,7 +23,11 @@
   --border-width-thick: 2px;
   --font-size-small: 0.875rem;
   --font-size-medium: 1rem;
+  --line-height-tight: 1.2;
   --line-height-normal: 1.5;
+  --type-body-size: calc(7rem / 6);
+  --type-body-line-height: var(--line-height-normal);
+  --layout-reading-measure: 65ch;
   --type-ui-size: var(--font-size-medium);
   --type-ui-line-height: var(--line-height-normal);
   --control-min-height-small: 2rem;
@@ -47,6 +51,8 @@
   --reference-palette-red: #d55e00;
   --reference-palette-pink: #cc79a7;
   --reference-text-muted-dark: color-mix(in oklch, var(--stone-400) 80%, var(--stone-500));
+  --font-family-heading:
+    "Iowan Old Style", "Palatino Linotype", "URW Palladio L", P052, serif;
   --font-family-body:
     Seravek, "Gill Sans Nova", Ubuntu, Calibri, "DejaVu Sans", source-sans-pro, sans-serif;
   --motion-duration-press: 120ms;
@@ -60,6 +66,7 @@
   --palette-pink: var(--reference-palette-pink);
   --color-palette-orange-solid: oklch(0.5379 0.112071 76.7682);
   --color-palette-orange-on-solid: var(--white);
+  --color-palette-orange-surface-strong: oklch(0.88 0.08955 76.7682);
   --color-palette-blue-solid: oklch(0.529 0.113537 236.1773);
   --color-palette-blue-solid-hover: oklch(0.5554 0.116786 236.1773);
   --color-palette-blue-on-solid: var(--white);
@@ -124,6 +131,8 @@
   :root {
     --color-palette-orange-solid: var(--palette-orange);
     --color-palette-orange-on-solid: var(--black);
+    --color-palette-orange-surface: oklch(0.24 0.02985 76.7682);
+    --color-palette-orange-surface-strong: oklch(0.34 0.070841 76.7682);
     --color-palette-blue-solid: var(--palette-blue);
     --color-palette-blue-solid-hover: var(--color-palette-blue-accent-hover);
     --color-palette-blue-on-solid: var(--black);

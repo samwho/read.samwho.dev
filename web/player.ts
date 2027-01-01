@@ -339,7 +339,8 @@ export class Player {
   }
 
   #sync() {
-    if (this.#ended || !this.#session || this.#startPosition !== null || document.hidden) return;
+    if (this.#ended || !this.#session || this.#startPosition !== null ||
+      this.audio.seeking || document.hidden) return;
     const time = this.time;
     // A native seek can round the requested boundary down by a fraction
     // of a sample. Don't briefly highlight the previous passage.
@@ -350,7 +351,7 @@ export class Player {
     }
     const clip = this.#clips[index];
     const offset = Math.max(0, time - clip.start);
-    if (this.playing) this.events.word(index, wordFrame(clip.starts, offset, this.rate));
+    if (this.playing) this.events.word(index, wordFrame(clip.starts, offset + 0.5 / 24000, this.rate));
     this.events.progress(index + Math.min(1, offset / clip.duration), offset);
   }
 
@@ -380,6 +381,20 @@ export class Player {
     this.#session?.update();
   }
 
+  seekSentence(index: number, sentence: number) {
+    if (!this.#session || index >= this.parts.length) return false;
+    const { paragraph } = this.parts[index];
+    // A long sentence may start in an earlier clip in the same paragraph.
+    while (this.parts[index - 1]?.paragraph === paragraph &&
+      this.parts[index - 1].words.at(-1)?.sentence === sentence) index--;
+    const word = this.parts[index].words.findIndex((word) => word.sentence === sentence);
+    const clip = this.#clips[index];
+    const seconds = word === 0 ? 0 : clip.starts[word];
+    if (seconds === undefined || seconds >= clip.duration) return false;
+    this.seek(index, seconds);
+    return true;
+  }
+
   seekTime(time: number) {
     if (!this.#clips.length || !Number.isFinite(time)) return;
     const target = Math.max(0, Math.min(time, this.duration));
@@ -394,6 +409,7 @@ export class Player {
     if (!this.playing) this.events.state("");
     if (!this.#session) return;
 
+    if (offset) this.events.progress(this.index + offset / this.#clips[this.index].duration, offset);
     const time = this.#clips[this.index].start + offset;
     const position = time ? time + priming : 0;
     if (this.#startPosition !== null) {

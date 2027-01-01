@@ -688,6 +688,14 @@ def check(browser, profile):
         assert page.locator("#copy .buffered:has(.spoken)").text_content() == TEXT
         assert page.is_visible("#word-box.visible")
         assert page.locator("#follow").count() == 0
+        assert page.evaluate("""() => {
+            const copy = document.querySelector('#copy');
+            const muted = getComputedStyle(copy).color;
+            const inactive = copy.querySelectorAll('[data-sentence]:not(.speaking)');
+            return getComputedStyle(copy.querySelector('.speaking')).color !== muted
+                && inactive.length > 0
+                && [...inactive].every(sentence => getComputedStyle(sentence).color === muted);
+        }""")
         page.wait_for_function("""() => {
             const current = document.querySelector('#copy p.current');
             const p = current?.getBoundingClientRect();
@@ -702,7 +710,14 @@ def check(browser, profile):
         page.evaluate("actions.pause()")
         assert not page.inner_text("#playing")
         assert page.get_attribute("#play", "aria-label") == "Play"
-        assert page.locator("#copy p.current").count() == 0
+        assert page.locator("#copy p.current, #copy .speaking").count() == 0
+        second = page.locator('[data-index="0"] [data-sentence="1"]')
+        second.click()
+        assert second.evaluate("sentence => sentence.classList.contains('speaking')")
+        assert page.locator("#copy .speaking").count() == 1
+        page.wait_for_function("audio.paused && !audio.seeking && seek.valueAsNumber > 0.2")
+        assert second.evaluate("sentence => sentence.classList.contains('speaking')")
+        assert page.locator("#copy .spoken, #word-box.visible").count() == 0
         page.wait_for_selector("#save:visible")
         assert page.evaluate("navigator.mediaSession.metadata.artwork[0].src.endsWith('/icon-192.png')")
         with page.expect_download() as download:

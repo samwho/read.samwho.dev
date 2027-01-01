@@ -20,13 +20,22 @@ let sentenceSpans: Iterable<Element> = [];
 let hideBox: number;
 let middle: number, available: number, scrollTarget: number | undefined;
 
-function placeBox() {
+function placeBox(slideMs = 0) {
   if (!boxTarget) return;
-  const word = boxTarget.getBoundingClientRect();
+  // The bounding box of a wrapped word also covers the unrelated text between
+  // its fragments. Paint each inline fragment separately instead.
+  const rects = Array.from(boxTarget.getClientRects()).filter(({ width, height }) => width && height);
   const origin = narration.getBoundingClientRect();
-  box.style.width = word.width + 6 + "px";
-  box.style.height = word.height + 4 + "px";
-  box.style.transform = `translate(${word.left - origin.left - 3}px, ${word.top - origin.top - 2}px)`;
+  const slide = rects.length === 1 && box.childElementCount === 1 ? slideMs : 0;
+  box.style.setProperty("--slide", slide + "ms");
+  while (box.childElementCount > rects.length) box.lastElementChild!.remove();
+  for (const [i, rect] of rects.entries()) {
+    const fragment = (box.children[i] as HTMLElement | undefined) ??
+      box.appendChild(document.createElement("div"));
+    fragment.style.width = rect.width + 6 + "px";
+    fragment.style.height = rect.height + 4 + "px";
+    fragment.style.transform = `translate(${rect.left - origin.left - 3}px, ${rect.top - origin.top - 2}px)`;
+  }
 }
 
 // Leave only the space needed to keep the final line above the player.
@@ -95,15 +104,25 @@ export function clearWord() {
   sentenceSpans = [];
   current?.classList.remove("current");
   current = null;
-  copy.classList.remove("reading");
   if (scrollTarget != null) window.scrollTo({ top: scrollY, behavior: "instant" });
   scrollTarget = undefined;
   box.classList.remove("visible");
 }
 
+function focusSentence(paragraph: Element, sentence: number) {
+  for (const span of sentenceSpans) span.classList.remove("speaking");
+  sentenceSpans = paragraph.querySelectorAll(`[data-sentence="${sentence}"]`);
+  for (const span of sentenceSpans) span.classList.add("speaking");
+}
+
+export function selectSentence(index: number, sentence: number) {
+  clearWord();
+  focusSentence(spans[index].parentElement!, sentence);
+}
+
 export function reset() {
   moveTo(null);
-  box.style.removeProperty("transform");
+  box.replaceChildren();
   copy.replaceChildren();
   parts = spans = [];
 }
@@ -177,11 +196,11 @@ export function highlight(index: number, { word, target, slideMs }: ReturnType<t
   if (!passage?.parentElement) return;
   const destination = wordSpans[reducedMotion.matches ? word : target];
   if (boxTarget !== destination) {
-    // Keep the handoff short when the previous passage's spans are gone.
-    const betweenClips = !boxTarget && box.classList.contains("visible");
+    // A late audio-clock update can miss the look-ahead window entirely.
+    // Still slide from the previous word instead of jumping at that onset.
+    const slide = box.classList.contains("visible") ? Math.max(85, slideMs) : 0;
     boxTarget = destination;
-    box.style.setProperty("--slide", (betweenClips ? 45 : slideMs) + "ms");
-    placeBox();
+    placeBox(slide);
     box.classList.add("visible");
   }
   const next = wordSpans[word];
@@ -193,14 +212,9 @@ export function highlight(index: number, { word, target, slideMs }: ReturnType<t
     current?.classList.remove("current");
     current = passage.parentElement;
     current.classList.add("current");
-    copy.classList.add("reading");
   }
-  if (!spoken.parentElement!.classList.contains("speaking")) {
-    for (const span of sentenceSpans) span.classList.remove("speaking");
-    const id = parts[index].words[word].sentence;
-    sentenceSpans = current.querySelectorAll(`[data-sentence="${id}"]`);
-    for (const span of sentenceSpans) span.classList.add("speaking");
-  }
+  if (!spoken.parentElement!.classList.contains("speaking"))
+    focusSentence(current, parts[index].words[word].sentence);
   spoken.classList.add("spoken");
   if (available > 0) centerParagraph();
   else layout(); // Playback can start before the first resize observation.

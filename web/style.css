@@ -5,13 +5,16 @@
   --secondary: var(--color-text-secondary);
   --line: var(--color-border-separator);
   --link: var(--color-link);
+  --reading-muted: var(--stone-600);
+  --reading-current: var(--color-text-primary);
+  --word-fill: color-mix(in oklab, var(--color-palette-orange-surface-strong), var(--palette-orange) 30%);
+  --word-glow: color-mix(in srgb, var(--palette-orange) 26%, transparent);
   --top: env(safe-area-inset-top, 0px);
   --bottom: env(safe-area-inset-bottom, 0px);
   --left: max(1rem, env(safe-area-inset-left, 0px));
   --right: max(1rem, env(safe-area-inset-right, 0px));
-  --heading: "Iowan Old Style", "Palatino Linotype", "URW Palladio L", P052, serif;
   font-family: var(--font-family-body);
-  line-height: 1.5;
+  line-height: var(--type-body-line-height);
   color: var(--ink);
   accent-color: var(--link);
   scroll-padding-block: calc(5rem + var(--top)) calc(10rem + var(--bottom));
@@ -19,7 +22,11 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --ink: var(--stone-100);
+    --reading-muted: var(--secondary);
+    --reading-current: var(--white);
+    /* Keep muted text readable when the sliding box leads into the next sentence. */
+    --word-fill: color-mix(in oklab, var(--color-palette-orange-surface-strong) 60%, var(--color-palette-orange-surface));
+    --word-glow: color-mix(in srgb, var(--palette-orange) 34%, transparent);
     /* More contrast than the diagram track on a dark page. */
     --color-progress-fill: var(--color-status-info-background-solid);
   }
@@ -36,7 +43,7 @@
 body {
   margin: 0;
   background: var(--paper);
-  font-size: calc(7rem / 6);
+  font-size: var(--type-body-size);
   overflow-wrap: anywhere;
 }
 .sr {
@@ -72,7 +79,7 @@ header .row,
 }
 h1 {
   margin: 0;
-  font: bold 2rem/1.2 var(--heading);
+  font: bold 2rem/var(--line-height-tight) var(--font-family-heading);
   text-align: center;
   text-wrap: pretty;
 }
@@ -376,65 +383,61 @@ article h1 {
   font-size: clamp(2rem, 1.6rem + 2vw, 3rem);
   margin-bottom: 2rem;
 }
+#copy {
+  max-inline-size: var(--layout-reading-measure);
+  margin-inline: auto;
+  color: var(--reading-muted);
+}
 #copy p {
   margin: 0 0 1.5em;
 }
 #narration {
   position: relative;
   isolation: isolate;
-  --pending: var(--stone-500);
-  --body: var(--ink);
-}
-@media (prefers-color-scheme: dark) {
-  #narration {
-    --pending: #858585;
-    --body: var(--stone-300);
-  }
-}
-#copy [data-index] {
-  cursor: pointer;
-  color: var(--pending);
-  transition: color 320ms ease-out;
 }
 #copy .buffered {
-  color: var(--body);
+  cursor: pointer;
 }
-#copy.reading p:not(.current) .buffered {
-  color: color-mix(in oklab, var(--body) 27%, var(--pending));
-}
-#copy .current .buffered {
-  color: color-mix(in oklab, var(--body) 76%, var(--pending));
-}
-#copy [data-sentence] {
-  transition: color 200ms ease-out;
-}
-#copy .buffered .speaking {
-  color: var(--body);
+#copy .speaking {
+  color: var(--reading-current);
 }
 #word-box {
   position: absolute;
-  top: 0;
-  left: 0;
+  inset: 0;
   pointer-events: none;
   user-select: none;
   opacity: 0;
   transition: opacity 120ms ease-out;
-}
-#word-box {
   z-index: -1;
+}
+#word-box > div {
+  position: absolute;
+  top: 0;
+  left: 0;
   border-radius: 0.32em;
-  background: color-mix(in oklab, var(--palette-orange) 14%, transparent);
+  background: var(--word-fill);
+  box-shadow: 0 0 0.34em var(--word-glow);
+}
+@media (forced-colors: active) {
+  #word-box {
+    display: none;
+  }
+  #copy .spoken {
+    text-decoration: underline Highlight 0.12em;
+    text-underline-offset: 0.16em;
+  }
 }
 #word-box.visible {
   opacity: 1;
 }
 @media (prefers-reduced-motion: no-preference) {
   #word-box.visible {
+    transition-duration: 70ms;
+  }
+  #word-box.visible > div {
     transition:
       transform var(--slide) ease-out,
-      width var(--slide) ease-out,
-      height var(--slide) ease-out,
-      opacity 70ms;
+      width var(--slide) ease-out;
   }
 }
 footer {
@@ -462,7 +465,7 @@ html:has(#generation[open]) {
 }
 #generation h2 {
   margin: 0;
-  font: 600 clamp(1.65rem, 5vw, 2.5rem)/1.2 var(--heading);
+  font: 600 clamp(1.65rem, 5vw, 2.5rem)/var(--line-height-tight) var(--font-family-heading);
 }
 #generation-detail {
   min-height: 1.5em;

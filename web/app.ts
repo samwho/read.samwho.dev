@@ -7,7 +7,7 @@ import { groups } from "./voices.ts";
 import { Player } from "./player.ts";
 import { ArticleClock, GenerationEstimate } from "./clock.ts";
 import { remaining } from "./download.ts";
-import { buffered, clearBuffered, clearWord, highlight, moveTo, render, reset } from "./reading.ts";
+import { buffered, clearBuffered, clearWord, highlight, moveTo, render, reset, selectSentence } from "./reading.ts";
 
 import type { Button } from "../components/Button";
 import type { Select } from "../components/Select";
@@ -249,9 +249,13 @@ $("play").onclick = () => {
   else player.play();
 };
 $("copy").onclick = (event) => {
-  if (!(event.target instanceof Element)) return;
-  const span = event.target.closest<HTMLElement>("[data-index]");
-  if (span && getSelection()?.isCollapsed) player.seek(Number(span.dataset.index));
+  if (!(event.target instanceof Element) || !getSelection()?.isCollapsed) return;
+  const span = event.target.closest<HTMLElement>("[data-sentence]");
+  const clip = span?.closest<HTMLElement>("[data-index]");
+  if (!span || !clip) return;
+  const index = Number(clip.dataset.index);
+  const sentence = Number(span.dataset.sentence);
+  if (player.seekSentence(index, sentence)) selectSentence(index, sentence);
 };
 
 async function split(text: string) {

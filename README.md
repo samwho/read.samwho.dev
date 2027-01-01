@@ -81,6 +81,7 @@ On CPU, cross-origin isolated workers benchmark the codec kernels with up to eig
 cargo test --locked
 bun run typecheck
 bun test
+uv run tests/word-highlight.py           # check wrapped highlights in Chromium without models
 uv run tests/updates.py                  # simulate two deployments with Chromium after building
 uv run tests/browser.py                  # with Chromium and the local preview running
 LIVE_ARTICLE=1 uv run tests/browser.py   # also exercises the real samwho.dev fallback
