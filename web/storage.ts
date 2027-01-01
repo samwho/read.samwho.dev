@@ -23,21 +23,51 @@ type Advance = (bytes: number) => void;
 
 export class ReloadRequired extends Error {}
 
+const workerURL = new URL("./sw.js", import.meta.url).href;
+
+function isReader(worker?: ServiceWorker | null) {
+  return worker?.scriptURL.split("?")[0] === workerURL;
+}
+
+async function latestWorker() {
+  const response = await fetch("./version.json", {
+    cache: "no-store",
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) throw new Error("Couldn’t check the reader version.");
+  const { version, installed } = await response.json();
+  if (typeof version !== "string" || !/^[a-f0-9]{16}$/.test(version))
+    throw new Error("Invalid reader version.");
+  return { script: `${workerURL}?build=${version}`, current: installed === version };
+}
+
+let checking: Promise<void> | undefined;
 export function checkForUpdate() {
-  // navigator.onLine can be false even when the origin is reachable. Let
-  // the browser try, but never block a cached launch on the network.
-  navigator.serviceWorker
-    .getRegistration()
-    .then((reg) => reg?.update())
-    .catch(() => {});
+  // Never block a cached launch or depend on navigator.onLine. A new script
+  // URL updates the same registration (scope), not the model caches.
+  checking ??= latestWorker()
+    .then(async ({ script, current }) => {
+      if (current) return;
+      const workers = navigator.serviceWorker;
+      const registration = await workers.getRegistration();
+      if (!registration || registration.installing) return;
+      if (registration.active?.scriptURL === script) {
+        await registration.update();
+        return;
+      }
+      await workers.register(script, { updateViaCache: "none" });
+    })
+    .catch(() => {}) // Offline or an incomplete deploy: keep the installed reader.
+    .finally(() => {
+      checking = undefined;
+    });
 }
 
 // A forced refresh bypasses the worker for this navigation, even if every
 // model is cached. Registering an already active worker won't fire activate.
 async function connect(report: Report) {
   const workers = navigator.serviceWorker;
-  const script = new URL("./sw.js", import.meta.url).href;
-  const controlled = () => workers.controller?.scriptURL === script;
+  const controlled = () => isReader(workers.controller);
   if (controlled()) {
     checkForUpdate();
     return;
@@ -45,10 +75,11 @@ async function connect(report: Report) {
 
   report("Connecting to the offline reader…");
   let registration = await workers.getRegistration();
-  const reconnect = registration?.active?.scriptURL === script;
+  const reconnect = isReader(registration?.active);
   if (!reconnect) {
     report("Starting the offline reader…");
     try {
+      const { script } = await latestWorker();
       registration = await workers.register(script, { updateViaCache: "none" });
     } catch {
       throw new Error("Couldn’t start the reader. Check your connection and allow site storage.");

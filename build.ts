@@ -11,6 +11,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -65,6 +66,16 @@ await compile(
 );
 copyFileSync("node_modules/@breezystack/lamejs/LICENSE", "public/lamejs-LICENSE");
 
+// Cloud gives CSS a one-year browser lifetime. The first load (and a hard
+// refresh) can bypass the service worker, so fingerprint these links too.
+const styles = new Map<string, string>();
+for (const name of ["controls", "style"]) {
+  const path = `${name}.css`;
+  const versioned = `${name}-${(await digest(`public/${path}`)).slice(0, 16)}.css`;
+  renameSync(`public/${path}`, `public/${versioned}`);
+  styles.set(path, versioned);
+}
+
 // Keep the loading and retry UI inline so it works even when the app fails to load.
 for (const page of ["index", "share"]) {
   const [script] = await compile([`web/${page}.ts`], {
@@ -72,7 +83,8 @@ for (const page of ["index", "share"]) {
     external: ["./app-*"],
   });
   const code = await script.text();
-  const html = readFileSync(`web/${page}.html`, "utf8");
+  let html = readFileSync(`web/${page}.html`, "utf8");
+  for (const [path, versioned] of styles) html = html.replace(`./${path}`, `./${versioned}`);
   writeFileSync(
     `public/${page}.html`,
     html.replace("<!-- script -->", () => `<script type="module">${code}</script>`),
@@ -190,9 +202,11 @@ for (const pack of Object.values(packs)) {
 }
 writeFileSync("public/vendor/packs.json", JSON.stringify({ packs }, null, 2) + "\n");
 assets.push("vendor/packs.json");
-// Keep the registration URL stable, but change the worker bytes whenever the
-// app changes. Don't rely on browsers noticing an updated importScripts file.
+// Keep sw.js available for already-installed readers. New clients also use
+// the shell key in the registration URL to bypass long-lived HTTP caches.
 const [serviceWorker] = await compile(["web/sw.ts"], { format: "iife" });
 const worker = await serviceWorker.text();
 const shell = await bundle(/^(?!vendor\/)|^vendor\/(extractor\/|packs\.json$)/, worker);
 writeFileSync("public/sw.js", "self.shell = " + JSON.stringify(shell) + ";\n" + worker);
+// Intentionally outside the offline inventory: this must always check the network.
+writeFileSync("public/version.json", JSON.stringify({ version: shell.key }) + "\n");

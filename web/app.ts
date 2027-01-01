@@ -333,6 +333,7 @@ function closeArticle() {
 }
 $("back").onclick = () => {
   closeArticle();
+  reloadIfIdle();
   url.focus({ preventScroll: true });
 };
 window.addEventListener("pagehide", () => {
@@ -355,23 +356,46 @@ function clearError() {
   url.removeAttribute("aria-invalid");
   source.removeAttribute("aria-invalid");
 }
+let updatePending = false;
+function reloadIfIdle() {
+  if (
+    !updatePending ||
+    $("home").hidden ||
+    url.value ||
+    source.value ||
+    submit.loading ||
+    pendingShare
+  )
+    return;
+  updatePending = false;
+  location.reload();
+}
+
 if (navigator.serviceWorker) {
-  // Safari can restore a tab without a navigation or a fresh startup check.
+  const workers = navigator.serviceWorker;
+  let controller = workers.controller;
+  function controllerChanged() {
+    // The first claim installs offline support. Later ones replace the UI,
+    // but must never interrupt playback or discard someone's input.
+    if (controller && workers.controller && controller !== workers.controller) updatePending = true;
+    controller = workers.controller;
+    reloadIfIdle();
+  }
+  workers.addEventListener("controllerchange", controllerChanged);
+  function resume() {
+    controllerChanged();
+    checkForUpdate();
+  }
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") checkForUpdate();
+    if (!document.hidden) resume();
   });
-  let controlled = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.addEventListener("controllerchange", () => {
-    // Ignore the first claim. A compatible update can fix a broken setup, so
-    // allow a reload there, but never discard input or interrupt an article.
-    if (controlled && !$("home").hidden && !url.value && !source.value && !submit.loading) {
-      location.reload();
-    }
-    controlled = true;
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) resume();
   });
 }
 
 form.oninput = () => {
+  reloadIfIdle();
   clearError();
   if (!submit.disabled && !submit.loading) setup.hidden = true;
 };

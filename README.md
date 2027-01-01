@@ -33,7 +33,7 @@ export APP_KEY="$(target/release/reader key:generate --show)"
 SERVER_PORT=8766 target/release/reader
 ```
 
-Open <http://localhost:8766/> or <http://127.0.0.1:8766/>. Stick to one address: browsers keep separate offline storage for each origin. `web/` contains the TypeScript sources, including the workers and both pages’ inline modules. `components/` contains local copies of samwho.dev’s Lit controls. `build.ts` uses `Bun.build` to bundle the browser modules and controls into the offline shell. The build does not require a sibling checkout. `bun run build` compiles `extractor/` with wasm-pack, reads pinned model metadata from `models.json` and creates the service worker inventories under `public/`. Only `public/` is served as static files. Rebuild after frontend changes. The build embeds the shell inventory in `sw.js` so the browser sees a new worker whenever the UI changes. The reader checks for updates on launch and when the tab becomes visible. A compatible update reloads an empty home page (including a failed setup) without discarding downloaded models; if model files change, close all reader windows to activate the new worker. Recompile the server after editing `src/`; extractor changes require only the frontend build.
+Open <http://localhost:8766/> or <http://127.0.0.1:8766/>. Stick to one address: browsers keep separate offline storage for each origin. `web/` contains the TypeScript sources, including the workers and both pages’ inline modules. `components/` contains local copies of samwho.dev’s Lit controls. `build.ts` uses `Bun.build` to bundle the browser modules and controls into the offline shell. The build does not require a sibling checkout. `bun run build` compiles `extractor/` with wasm-pack, reads pinned model metadata from `models.json` and creates the service worker inventories under `public/`. Only `public/` is served as static files. Rebuild after frontend changes. The build fingerprints the app and stylesheets and writes the shell key to `sw.js` and `version.json`. On launch and when a tab resumes, the reader checks `version.json` without using the HTTP cache or blocking offline startup. A new build gets a versioned worker URL and installs its assets before taking over. UI and speech runtime updates reload an empty home page automatically, preserving downloaded models. Tabs with an open article or draft wait until the reader is idle. If an installed speech or PDF model pack itself changes, close all reader windows before switching models. Recompile the server after editing `src/`; extractor changes require only the frontend build.
 
 ## Laravel Cloud
 
@@ -78,6 +78,7 @@ On CPU, cross-origin isolated workers benchmark the codec kernels with up to eig
 cargo test --locked
 bun run typecheck
 bun test
+uv run tests/updates.py                  # simulate two deployments with Chromium after building
 uv run tests/browser.py                  # with Chromium and the local preview running
 LIVE_ARTICLE=1 uv run tests/browser.py   # also exercises the real samwho.dev fallback
 ```
