@@ -1,10 +1,11 @@
 import "../components/index.ts";
-import { importArticle, sharedInput } from "./articles.js";
-import { loading } from "./loading.js";
-import { checkForUpdate, installPdf, installPacks, startOffline } from "./storage.js";
-import { groups } from "./voices.js";
-import { Player } from "./player.js";
-import { ArticleClock } from "./clock.js";
+import { importArticle, sharedInput } from "./articles.ts";
+import { loading } from "./loading.ts";
+import { checkForUpdate, installPdf, installPacks, startOffline } from "./storage.ts";
+import { groups } from "./voices.ts";
+import { Player } from "./player.ts";
+import { ArticleClock, GenerationEstimate } from "./clock.ts";
+import { remaining } from "./download.ts";
 import {
   buffered,
   clearBuffered,
@@ -14,20 +15,25 @@ import {
   moveTo,
   render,
   reset,
-} from "./reading.js";
+} from "./reading.ts";
 
-const $ = (id) => document.getElementById(id);
+import type { Button } from "../components/Button";
+import type { Select } from "../components/Select";
+import type { Inventory } from "./packs.ts";
+import type { Article, Metadata, Passage, SplitResult } from "./types.ts";
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const setup = $("setup");
-const form = $("input");
-const url = $("url");
-const submit = $("submit");
-const voice = $("voice");
-const source = $("source");
-let inventory;
-let pendingShare;
+const form = $<HTMLFormElement>("input");
+const url = $<HTMLInputElement>("url");
+const submit = $<Button>("submit");
+const voice = $<Select>("voice");
+const source = $<HTMLTextAreaElement>("source");
+let inventory: Inventory;
+let pendingShare: ReturnType<typeof sharedInput> | null = null;
 
-const seek = $("seek");
-const save = $("save");
+const seek = $<HTMLInputElement>("seek");
+const save = $<HTMLAnchorElement>("save");
 const pending = $("save-pending");
 const hint = $("save-hint");
 const retryExport = $("retry-export");
@@ -40,7 +46,7 @@ hint.onbeforetoggle = (event) => {
   hint.style.right = `${document.documentElement.clientWidth - rect.right}px`;
   hint.style.bottom = `${innerHeight - rect.top}px`;
 };
-hint.ontoggle = () => pending.setAttribute("aria-expanded", hint.matches(":popover-open"));
+hint.ontoggle = () => pending.setAttribute("aria-expanded", String(hint.matches(":popover-open")));
 pending.onpointerenter = (event) => {
   if (event.pointerType === "mouse") hint.showPopover();
 };
@@ -53,7 +59,7 @@ $("audio-download").onpointerleave = (event) => {
 pending.onblur = () => hint.hidePopover();
 window.addEventListener("resize", () => hint.hidePopover());
 
-function showDownloadControl(control) {
+function showDownloadControl(control: HTMLElement) {
   hint.hidePopover();
   for (const item of [pending, save, retryExport]) item.hidden = item !== control;
 }
@@ -64,25 +70,61 @@ retryExport.onclick = () => {
 };
 let scrubbing = false;
 
-let clock;
-let metadata;
+let clock: ArticleClock | null = null;
+let metadata: Metadata | null = null;
 let offset = 0;
 const timeLabel = $("position");
 
 function showTime() {
+  if (!clock) return;
   const label = clock.label(offset);
   if (timeLabel.textContent !== label) timeLabel.textContent = label;
 }
 
-function position(value, time = 0) {
+function position(value: number, time = 0) {
   offset = time;
   showTime();
   if (scrubbing) return;
-  seek.value = value;
-  seek.style.setProperty("--played", `${(100 * value) / seek.max}%`);
+  seek.valueAsNumber = value;
+  seek.style.setProperty("--played", `${(100 * value) / Number(seek.max)}%`);
 }
 
+const generation = $("generation");
+const generationProgress = $<HTMLProgressElement>("generation-progress");
+const generationDetail = $("generation-detail");
+let estimate: GenerationEstimate | null = null;
+
+function hideGeneration() {
+  estimate = null;
+  generation.hidden = true;
+  generationDetail.textContent = "";
+}
+
+// Match the seek slider's scale: one unit per passage, including partial speech.
+function fillGenerated(value: number) {
+  seek.style.setProperty("--generated", `${(100 * value) / Number(seek.max)}%`);
+}
+
+function showGeneration(index: number | null, words = 0) {
+  if (!words) generating(index);
+  if (index == null || !clock) return;
+  const now = performance.now();
+  estimate ??= new GenerationEstimate(now, clock.generated);
+  const { done, seconds } = estimate.sample(now, clock, index, words);
+  fillGenerated(index + (done - clock.generated) / clock.words[index]);
+  generationProgress.max = clock.total;
+  generationProgress.value = done;
+  generationDetail.textContent = seconds == null ? "" : `About ${remaining(seconds)} left.`;
+  generation.hidden = false;
+}
+
+// Time spent suspended by the OS isn't a measure of synthesis speed.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) estimate = null;
+});
+
 function resetGeneration() {
+  hideGeneration();
   player.clear();
   clearBuffered();
   clock = null;
@@ -95,18 +137,16 @@ function resetGeneration() {
   save.removeAttribute("href");
 }
 
-function showGenerated(index, count, duration) {
-  clock.add(index, duration);
+function showGenerated(index: number, count: number, duration: number) {
+  clock!.add(index, duration);
   showTime();
   buffered(index);
   const length = player.parts.length;
-  const percent = (100 * count) / length;
-  seek.style.setProperty(
-    "--generated",
-    `linear-gradient(to right, var(--muted-fill) ${percent}%, transparent ${percent}%)`,
-  );
-  seek.title = `Audio generated for ${count} of ${length} passages`;
-  if (count === length) $("retry-generation").hidden = true;
+  fillGenerated(count);
+  if (count === length) {
+    hideGeneration();
+    $("retry-generation").hidden = true;
+  }
 }
 
 const player = new Player({
@@ -114,7 +154,7 @@ const player = new Player({
     const running = player.playing;
     $("play").setAttribute("aria-label", running ? "Pause" : "Play");
     $("play")
-      .querySelector("path")
+      .querySelector("path")!
       .setAttribute("d", running ? "M6 4h4v16H6zM14 4h4v16h-4z" : "M6 4l13 8-13 8Z");
     if (!running) clearWord();
     $("playing").textContent = message;
@@ -124,12 +164,12 @@ const player = new Player({
     clock ??= new ArticleClock(player.parts);
     clock.move(ended ? length : index);
     seek.setAttribute("aria-valuetext", `Passage ${index + 1} of ${length}`);
-    $("prev").disabled = index === 0;
-    $("next").disabled = index === length - 1;
+    $<HTMLButtonElement>("prev").disabled = index === 0;
+    $<HTMLButtonElement>("next").disabled = index === length - 1;
     position(ended ? length : index);
     moveTo(ended ? null : index);
   },
-  generating,
+  generating: showGeneration,
   buffered: showGenerated,
   download(mp3) {
     const title = $("title").textContent || "Article";
@@ -142,6 +182,7 @@ const player = new Player({
   },
   progress: position,
   failed() {
+    hideGeneration();
     $("retry-generation").hidden = false;
   },
   word: highlight,
@@ -174,11 +215,11 @@ async function prepare() {
 
 // All supported voices are installed with the model.
 voice.onchange = () => {
-  if (voice.value === player.voice) return;
+  if (!voice.value || voice.value === player.voice) return;
   const resume = player.playing;
   resetGeneration();
   player.voice = voice.value;
-  if (!$("reader").hidden) {
+  if (metadata) {
     player.start(metadata, player.parts, player.index, resume);
   }
 };
@@ -186,27 +227,29 @@ const speed = $("speed");
 const options = $("speed-options");
 options.ontoggle = (event) => {
   if (event.newState !== "open") return;
-  const selected = options.querySelector('[aria-pressed="true"]');
+  const selected = options.querySelector<HTMLButtonElement>('[aria-pressed="true"]')!;
   selected.focus({ preventScroll: true });
   options.scrollTop = selected.offsetTop - (options.clientHeight - selected.offsetHeight) / 2;
 };
 options.onkeydown = (event) => {
   const item = event.target;
+  if (!(item instanceof HTMLElement)) return;
   const next = {
     ArrowUp: item.previousElementSibling ?? options.lastElementChild,
     ArrowDown: item.nextElementSibling ?? options.firstElementChild,
     Home: options.firstElementChild,
     End: options.lastElementChild,
   }[event.key];
-  if (!next) return;
+  if (!(next instanceof HTMLElement)) return;
   event.preventDefault();
   next.focus();
 };
 options.onclick = (event) => {
+  if (!(event.target instanceof Element)) return;
   const choice = event.target.closest("button");
   if (!choice) return;
   player.setRate(Number(choice.value));
-  options.querySelector('[aria-pressed="true"]').ariaPressed = "false";
+  options.querySelector('[aria-pressed="true"]')!.ariaPressed = "false";
   choice.ariaPressed = "true";
   speed.textContent = choice.textContent;
   speed.ariaLabel = `Playback speed: ${choice.textContent}`;
@@ -218,7 +261,7 @@ $("retry-generation").onclick = () => {
 };
 seek.oninput = () => {
   scrubbing = true;
-  seek.style.setProperty("--played", `${(100 * seek.valueAsNumber) / seek.max}%`);
+  seek.style.setProperty("--played", `${(100 * seek.valueAsNumber) / Number(seek.max)}%`);
 };
 seek.onchange = () => {
   scrubbing = false;
@@ -233,23 +276,24 @@ seek.onkeydown = (event) => {
   event.preventDefault();
   player.seek(Math.max(0, Math.min(player.index + direction, player.parts.length - 1)));
 };
-$("prev").onclick = () => player.seek(player.index - 1);
-$("next").onclick = () => player.seek(player.index + 1);
+$<HTMLButtonElement>("prev").onclick = () => player.seek(player.index - 1);
+$<HTMLButtonElement>("next").onclick = () => player.seek(player.index + 1);
 $("play").onclick = () => {
   if (player.playing) player.pause();
   else player.play();
 };
 $("copy").onclick = (event) => {
-  const span = event.target.closest("[data-index]");
-  if (span && getSelection().isCollapsed) player.seek(Number(span.dataset.index));
+  if (!(event.target instanceof Element)) return;
+  const span = event.target.closest<HTMLElement>("[data-index]");
+  if (span && getSelection()?.isCollapsed) player.seek(Number(span.dataset.index));
 };
 
-async function split(text) {
+async function split(text: string) {
   const worker = new Worker("./split.js", { type: "module" });
   try {
-    return await new Promise((resolve, reject) => {
-      worker.onmessage = ({ data }) =>
-        data.error ? reject(new Error(data.error)) : resolve(data.parts);
+    return await new Promise<Passage[]>((resolve, reject) => {
+      worker.onmessage = ({ data }: MessageEvent<SplitResult>) =>
+        "error" in data ? reject(new Error(data.error)) : resolve(data.parts);
       worker.onerror = (event) =>
         reject(new Error(event.message || "Couldn’t start the speech tokenizer."));
       worker.postMessage(text);
@@ -259,7 +303,7 @@ async function split(text) {
   }
 }
 
-function read(article, parts) {
+function read(article: Article, parts: Passage[]) {
   source.value = url.value = "";
   $("home").hidden = true;
   $("reader").hidden = false;
@@ -268,10 +312,10 @@ function read(article, parts) {
   $("title").hidden = !article.title;
   metadata = { title: article.title, author: article.author };
   const rendered = render(article, parts);
-  seek.max = rendered.length;
+  seek.max = String(rendered.length);
   seek.disabled = rendered.length === 1;
   window.scrollTo(0, 0);
-  document.querySelector("article").focus({ preventScroll: true });
+  document.querySelector("article")!.focus({ preventScroll: true });
   player.start(metadata, rendered);
 }
 
@@ -339,7 +383,7 @@ form.onsubmit = async (event) => {
   voice.disabled = true;
   source.readOnly = url.readOnly = true;
   const task = loading();
-  let installError;
+  let installError: unknown;
   async function preparePdf() {
     try {
       await installPdf(inventory.pdf, task.download, task.report);
@@ -349,12 +393,16 @@ form.onsubmit = async (event) => {
     }
   }
   try {
-    const article = await importArticle({ url: url.value, text: source.value }, task.report, preparePdf);
+    const article = await importArticle(
+      { url: url.value, text: source.value },
+      task.report,
+      preparePdf,
+    );
     task.report("Preparing speech passages…");
     read(article, await split(article.text));
   } catch (error) {
     if (installError) return;
-    $("error").textContent = error.message;
+    $("error").textContent = error instanceof Error ? error.message : String(error);
     const field = url.value.trim() || !source.value.trim() ? url : source;
     field.setAttribute("aria-invalid", "true");
     field.focus();
@@ -381,7 +429,7 @@ function receiveShare() {
     if (submit.disabled) pendingShare = { url: url.value, text: source.value };
     else form.requestSubmit();
   } catch (error) {
-    $("error").textContent = error.message;
+    $("error").textContent = error instanceof Error ? error.message : String(error);
   }
 }
 

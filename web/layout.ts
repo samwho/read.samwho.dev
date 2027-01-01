@@ -1,12 +1,15 @@
 import * as ort from "./vendor/pdf/ort.wasm.min.mjs";
 
+import type { LayoutResult } from "./types.ts";
+
 ort.env.wasm.numThreads = Math.min(4, navigator.hardwareConcurrency || 1);
 ort.env.wasm.wasmPaths = new URL("./vendor/pdf/", import.meta.url).href;
-let session;
+declare const self: DedicatedWorkerGlobalScope;
+let session: ort.InferenceSession | undefined;
 
 // PP-DocLayoutV3 takes an 800-square RGB image, channel first. Request boxes
 // in that same space so text and detections use one coordinate system.
-self.onmessage = async ({ data }) => {
+self.onmessage = async ({ data }: MessageEvent<Uint8ClampedArray>) => {
   try {
     session ??= await ort.InferenceSession.create("./vendor/pdf/layout.onnx");
     const pixels = 800 * 800;
@@ -22,7 +25,9 @@ self.onmessage = async ({ data }) => {
       },
       ["fetch_name_0"],
     );
-    self.postMessage({ boxes: result.fetch_name_0.data });
+    const boxes = result.fetch_name_0.data;
+    if (!(boxes instanceof Float32Array)) throw new Error("Invalid layout model output");
+    self.postMessage({ boxes } satisfies LayoutResult);
   } catch (error) {
     console.error(error);
     self.postMessage({ error: "Couldn’t run the PDF layout model on this device." });

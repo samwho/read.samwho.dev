@@ -23,26 +23,26 @@ The reader consumes the fragment once, clears it from the current history entry,
 
 ## Run locally
 
-Use Rust 1.99+ via rustup and Node 22+ with npm. No Python or GitHub CLI is required to build. From the repository root:
+Use Rust 1.99+ via rustup, Bun 1.4.4 (pinned in `mise.toml`) and Node 22+ for the `wasm-pack` launcher. No Python or GitHub CLI is required to build. From the repository root:
 
 ```sh
-npm ci --include=dev --no-audit
-npm run build
+bun install --frozen-lockfile
+bun run build
 cargo build --locked --release
 export APP_KEY="$(target/release/reader key:generate --show)"
 SERVER_PORT=8766 target/release/reader
 ```
 
-Open <http://localhost:8766/> or <http://127.0.0.1:8766/>. Stick to one address: browsers keep separate offline storage for each origin. `web/` contains the frontend source. `components/` contains local copies of samwho.dev’s Lit controls, compiled into the offline shell by esbuild. The build does not require a sibling checkout. `npm run build` compiles `extractor/` with wasm-pack, reads pinned model metadata from `models.json` and creates the service worker inventories under `public/`. Only `public/` is served as static files. Rebuild after frontend changes. The build embeds the shell inventory in `sw.js` so the browser sees a new worker whenever the UI changes. The reader checks for updates on launch and when the tab becomes visible. A compatible update reloads an empty home page (including a failed setup) without discarding downloaded models; if model files change, close all reader windows to activate the new worker. Recompile the server after editing `src/`; extractor changes require only the frontend build.
+Open <http://localhost:8766/> or <http://127.0.0.1:8766/>. Stick to one address: browsers keep separate offline storage for each origin. `web/` contains the TypeScript sources, including the workers and both pages’ inline modules. `components/` contains local copies of samwho.dev’s Lit controls. `build.ts` uses `Bun.build` to bundle the browser modules and controls into the offline shell. The build does not require a sibling checkout. `bun run build` compiles `extractor/` with wasm-pack, reads pinned model metadata from `models.json` and creates the service worker inventories under `public/`. Only `public/` is served as static files. Rebuild after frontend changes. The build embeds the shell inventory in `sw.js` so the browser sees a new worker whenever the UI changes. The reader checks for updates on launch and when the tab becomes visible. A compatible update reloads an empty home page (including a failed setup) without discarding downloaded models; if model files change, close all reader windows to activate the new worker. Recompile the server after editing `src/`; extractor changes require only the frontend build.
 
 ## Laravel Cloud
 
-Use an **existing repository** and **process** serving mode, from the repository root. Cloud [detects Laravel Rust](https://laravel.com/cloud/docs/deploy-guides/laravel-rust) from `Cargo.toml`. Include `Cargo.lock`, `extractor/Cargo.lock` and `package-lock.json` in the repository; don't upload generated assets. Cloud's Rust toolchain does not include rustup, so the build installs the matching WebAssembly standard library from Rust's distribution server and checks its SHA-256. Use these build commands (not a static `public/` deployment):
+Use an **existing repository** and **process** serving mode, from the repository root. Cloud [detects Laravel Rust](https://laravel.com/cloud/docs/deploy-guides/laravel-rust) from `Cargo.toml`. Include `Cargo.lock`, `extractor/Cargo.lock` and `bun.lock` in the repository; don't upload generated assets. The commands below use `npx` to run the pinned Bun version without a global installation. Cloud's Rust toolchain does not include rustup, so the build installs the matching WebAssembly standard library from Rust's distribution server and checks its SHA-256. Use these build commands (not a static `public/` deployment):
 
 ```sh
-npm ci --include=dev --no-audit
+npx --yes bun@1.4.4 install --frozen-lockfile
 sh scripts/install-wasm-target.sh
-npm run build
+npx --yes bun@1.4.4 run build
 cargo build --release --locked
 ```
 
@@ -64,7 +64,7 @@ Cache Storage contains only app assets and models. Large local runtime files are
 
 [Phonon 40M Multilingual](https://huggingface.co/gradium/phonon-40m-multilingual) runs locally via [Blixt’s runtime](https://github.com/blixt/phonon/tree/main/phonon-40m) on WebGPU with CPU/WASM fallback. The [converted INT8 weights and tokenizer](https://huggingface.co/blixt/phonon-40m-webgpu) are **noncommercial only ([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/))**. See `vendor/phonon/` for source and notices. All 107 [voices](https://huggingface.co/gradium/phonon-voices) are installed together: 15 British, 15 American, 12 English characters, 15 French, 13 German, 25 Spanish (Spain and Mexico) and 12 Brazilian Portuguese. Pick a voice matching the text language.
 
-`web/voices.js` groups the voices by locale and gender. Reuben is the default. Switching voices requires no further downloads and does not translate text. When upgrading from another model, refresh, close all reader tabs, then reopen online once.
+`web/voices.ts` groups the voices by locale and gender. Reuben is the default. Switching voices requires no further downloads and does not translate text. When upgrading from another model, refresh, close all reader tabs, then reopen online once.
 
 Playback supports 0.8× to 4×. A separate worker runs Phonon’s actual tokenizer on each paragraph and splits above 160 tokens, preferring sentence, clause and word boundaries. The budget leaves room below the 240-token model window and its independent audio duration limit. Blixt returns PCM and attention-derived word timing estimates in one pass. We match normalized words to the visible spans and subtract trimmed leading padding. If the runtime omits timestamps we estimate them using audio energy and word length. No second model is needed. Generation continues locally while paused. A worker encodes the passages in order as one MP3 for native playback and download. Until encoding completes, the reader retains losslessly compressed WAV clips in memory for retries. Seeking into ungenerated text waits for the encoder to reach it.
 
@@ -76,7 +76,8 @@ On CPU, cross-origin isolated workers benchmark the codec kernels with up to eig
 
 ```sh
 cargo test --locked
-npm test
+bun run typecheck
+bun test
 uv run tests/browser.py                  # with Chromium and the local preview running
 LIVE_ARTICLE=1 uv run tests/browser.py   # also exercises the real samwho.dev fallback
 ```

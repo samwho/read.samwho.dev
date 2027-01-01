@@ -1,22 +1,32 @@
-const copy = document.querySelector("#copy");
-const article = document.querySelector("article");
-const title = document.querySelector("#title");
-const header = document.querySelector("header");
-const footer = document.querySelector("footer");
+import type { Article, Passage } from "./types.ts";
+import type { wordFrame } from "./timing.ts";
+
+const copy = document.querySelector<HTMLElement>("#copy")!;
+const article = document.querySelector<HTMLElement>("article")!;
+const title = document.querySelector<HTMLElement>("#title")!;
+const header = document.querySelector<HTMLElement>("header")!;
+const footer = document.querySelector<HTMLElement>("footer")!;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const narration = document.querySelector("#narration");
-const line = document.querySelector("#generation-line");
-const box = document.querySelector("#word-box");
-let parts, spans, passage, current, spoken, boxTarget, synthesizing;
-let wordSpans = [], sentenceSpans = [];
-let hideLine, hideBox;
-let middle, available, scrollTarget;
+const narration = document.querySelector<HTMLElement>("#narration")!;
+const line = document.querySelector<HTMLElement>("#generation-line")!;
+const box = document.querySelector<HTMLElement>("#word-box")!;
+let parts: Passage[] = [];
+let spans: HTMLSpanElement[] = [];
+let passage: HTMLSpanElement | null = null;
+let current: HTMLElement | null = null;
+let spoken: HTMLSpanElement | null = null;
+let boxTarget: HTMLSpanElement | null = null;
+let synthesizing: HTMLSpanElement | null = null;
+let wordSpans: HTMLSpanElement[] = [];
+let sentenceSpans: Iterable<Element> = [];
+let hideLine: number, hideBox: number;
+let middle: number, available: number, scrollTarget: number | undefined;
 
 // Both markers live in article coordinates, so scrolling doesn't require
 // an animation loop. Re-measure when the column wraps or its fonts change.
 function placeLine() {
   if (!synthesizing) return;
-  const paragraph = synthesizing.parentElement;
+  const paragraph = synthesizing.parentElement!;
   const gap = parseFloat(getComputedStyle(paragraph).marginBottom);
   const y = paragraph.offsetTop - gap / 2;
   line.style.transform = `translateY(calc(${y}px - 50%))`;
@@ -47,7 +57,7 @@ const observer = new ResizeObserver(layout);
 for (const element of [header, title, narration, footer]) observer.observe(element);
 window.addEventListener("resize", layout);
 
-export function generating(index) {
+export function generating(index: number | null) {
   clearTimeout(hideLine);
   synthesizing = index === null ? null : spans[index];
   if (!synthesizing) {
@@ -59,7 +69,7 @@ export function generating(index) {
   line.classList.add("visible");
 }
 
-export function render(article, passages) {
+export function render(article: Article, passages: Passage[]) {
   moveTo(null);
   parts = passages;
   spans = [];
@@ -77,13 +87,13 @@ export function render(article, passages) {
       for (let i = 1; i <= words.length; i++) {
         if (words[i]?.sentence === words[first].sentence) continue;
         const sentence = document.createElement("span");
-        sentence.dataset.sentence = words[first].sentence;
+        sentence.dataset.sentence = String(words[first].sentence);
         const end = i === words.length ? text.length : words[i].start - start;
         sentence.textContent = text.slice(words[first].start - start, end);
         span.append(sentence);
         first = i;
       }
-      span.dataset.index = index++;
+      span.dataset.index = String(index++);
       p.append(paragraph.slice(offset, start), span);
       spans.push(span);
       offset = start + text.length;
@@ -94,7 +104,7 @@ export function render(article, passages) {
   return parts;
 }
 
-export function buffered(index) {
+export function buffered(index: number) {
   spans[index].classList.add("buffered");
 }
 
@@ -145,10 +155,10 @@ function resumeFollowing() {
   centerParagraph();
 }
 
-if ("onscrollend" in document) {
+if (Reflect.has(document, "onscrollend")) {
   document.addEventListener("scrollend", resumeFollowing);
 } else {
-  let timer;
+  let timer: number;
   document.addEventListener("scroll", () => {
     clearTimeout(timer);
     timer = setTimeout(resumeFollowing, 150);
@@ -157,7 +167,7 @@ if ("onscrollend" in document) {
 
 // Only wrap words near playback. Keep the same box across clip boundaries
 // so the first word of a paragraph slides in from the previous one.
-export function moveTo(index) {
+export function moveTo(index: number | null) {
   if (index === null) clearWord();
   else if (spoken) {
     spoken.classList.remove("spoken");
@@ -174,7 +184,7 @@ export function moveTo(index) {
   if (!passage) return;
   for (const sentence of passage.children) {
     const fragment = document.createDocumentFragment();
-    for (const token of sentence.textContent.match(/\S+|\s+/gu)) {
+    for (const token of sentence.textContent.match(/\S+|\s+/gu) ?? []) {
       if (/^\s/u.test(token)) {
         fragment.append(token);
       } else {
@@ -188,7 +198,8 @@ export function moveTo(index) {
   }
 }
 
-export function highlight(index, { word, target, slideMs }) {
+export function highlight(index: number, { word, target, slideMs }: ReturnType<typeof wordFrame>) {
+  if (!passage?.parentElement) return;
   const destination = wordSpans[reducedMotion.matches ? word : target];
   if (boxTarget !== destination) {
     // Keep the handoff short when the previous passage's spans are gone.
@@ -209,7 +220,7 @@ export function highlight(index, { word, target, slideMs }) {
     current.classList.add("current");
     copy.classList.add("reading");
   }
-  if (!spoken.parentElement.classList.contains("speaking")) {
+  if (!spoken.parentElement!.classList.contains("speaking")) {
     for (const span of sentenceSpans) span.classList.remove("speaking");
     const id = parts[index].words[word].sentence;
     sentenceSpans = current.querySelectorAll(`[data-sentence="${id}"]`);

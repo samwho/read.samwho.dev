@@ -1,8 +1,11 @@
-// build.mjs prepends the versioned shell inventory to this worker.
+import type { Inventory, Shell } from "./packs.ts";
+declare const self: ServiceWorkerGlobalScope & { shell: Shell };
+
+// build.ts prepends the versioned shell inventory to this worker.
 const root = self.registration.scope;
 const prefix = "read-shell-";
 const cacheName = prefix + self.shell.key;
-const url = (path) => new URL(path, root).href;
+const url = (path: string) => new URL(path, root).href;
 const assets = new Set(self.shell.files.map(([path]) => url(path)));
 
 self.addEventListener("install", (event) => {
@@ -15,7 +18,7 @@ self.addEventListener("install", (event) => {
       // in use by another tab until all clients using that version close.
       if (previous) {
         const old = (await previous.json()).packs;
-        const current = (await (await cache.match(url("vendor/packs.json"))).json()).packs;
+        const current = (await (await cache.match(url("vendor/packs.json")))!.json()).packs;
         if (old && Object.keys(old).every((name) => old[name].key === current[name]?.key))
           await self.skipWaiting();
       }
@@ -23,11 +26,13 @@ self.addEventListener("install", (event) => {
   );
 });
 
-let packs;
+let packs: Promise<Map<string, string>> | undefined;
 async function bundles() {
   const cache = await caches.open(cacheName);
-  const manifest = await (await cache.match(url("vendor/packs.json"))).json();
-  const map = new Map();
+  const manifest: { packs: Inventory } = await (await cache.match(
+    url("vendor/packs.json"),
+  ))!.json();
+  const map = new Map<string, string>();
   for (const { key, files } of Object.values(manifest.packs)) {
     for (const [path] of files) map.set(url(path), `read-pack-${key}`);
   }
@@ -59,23 +64,22 @@ self.addEventListener("message", (event) => {
 
 // The installed app receives a form submission. Redirect to a clean GET
 // with a one-use fragment, not a query string, a cache entry or a server POST.
-async function receiveShare(request) {
+async function receiveShare(request: Request) {
   const destination = new URL(root);
   try {
     const form = await request.formData();
-    const fields = ["url", "text", "title"];
-    for (const name of fields) {
+    function field(name: string) {
       const values = form.getAll(name);
       if (values.length > 1 || (values.length && typeof values[0] !== "string")) {
         throw new Error("Invalid share");
       }
+      return typeof values[0] === "string" ? values[0].trim() : "";
     }
-    const link = form.get("url")?.trim();
-    const text = form.get("text")?.trim() || form.get("title")?.trim();
-    const value = link || text;
+    const [link, text, title] = ["url", "text", "title"].map(field);
+    const value = link || text || title;
     if (!value) throw new Error("Empty share");
     if (value.length > 100000) destination.hash = "share-error=length";
-    else destination.hash = new URLSearchParams(link ? { url: link } : { text }).toString();
+    else destination.hash = new URLSearchParams(link ? { url: link } : { text: value }).toString();
   } catch {
     destination.hash = "share-error=invalid";
   }

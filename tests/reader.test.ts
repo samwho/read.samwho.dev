@@ -1,54 +1,84 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { afterEach, test } from "bun:test";
+import type { Pack } from "../web/packs.ts";
+import type { Article, EncodeResult } from "../web/types.ts";
 import { createHash } from "node:crypto";
-import { installPdf, ReloadRequired } from "../web/storage.js";
-import { pageBlocks } from "../web/pdf.js";
-import { readDocument, passages, importArticle, sharedInput, sharedLink } from "../web/articles.js";
-import { wordFrame, wordStarts, estimate, trimPadding } from "../web/timing.js";
-import { DownloadEstimate } from "../web/download.js";
-import { ArticleClock } from "../web/clock.js";
-import { compressClip, restoreClip } from "../web/clips.js";
-import { speechSettings, encodeWav, passageAt } from "../web/player.js";
+import { installPdf, ReloadRequired } from "../web/storage.ts";
+import { pageBlocks } from "../web/pdf.ts";
+import { readDocument, passages, importArticle, sharedInput, sharedLink } from "../web/articles.ts";
+import { wordFrame, wordStarts, estimate, trimPadding } from "../web/timing.ts";
+import { DownloadEstimate } from "../web/download.ts";
+import { ArticleClock, GenerationEstimate } from "../web/clock.ts";
+import { compressClip, restoreClip } from "../web/clips.ts";
+import { speechSettings, encodeWav, passageAt } from "../web/player.ts";
 
-test("a CDN that ignores Range streams verified checkpoints and resumes at the first gap", async (t) => {
-  const hash = (s) => createHash("sha256").update(s).digest("hex");
-  const pack = {
+// Restore actual browser globals even when an assertion fails.
+const originals = new Map<string, PropertyDescriptor | undefined>();
+function stub(name: "Worker" | "fetch" | "caches", value: unknown) {
+  originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+  Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+}
+
+afterEach(() => {
+  for (const [name, descriptor] of originals) {
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else Reflect.deleteProperty(globalThis, name);
+  }
+  originals.clear();
+});
+
+function recordFetch(
+  respond: (url: string | URL, options: RequestInit) => Response | Promise<Response>,
+) {
+  const calls: [string | URL, RequestInit][] = [];
+  stub("fetch", async (url: string | URL, options: RequestInit = {}) => {
+    calls.push([url, options]);
+    return respond(url, options);
+  });
+  return calls;
+}
+
+test("a CDN that ignores Range streams verified checkpoints and resumes at the first gap", async () => {
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  const pack: Pack = {
     key: "test",
     files: [["model.bin", 8, "model"]],
     remote: { model: "https://example.org/model.bin" },
     chunks: { model: ["abc", "def", "gh"].map((s) => [s.length, hash(s)]) },
   };
-  const stores = new Map();
-  const original = globalThis.caches;
-  t.after(() => {
-    if (original) globalThis.caches = original;
-    else delete globalThis.caches;
-  });
-  globalThis.caches = {
-    open(name) {
-      if (!stores.has(name)) stores.set(name, new Map());
-      const store = stores.get(name);
+  const stores = new Map<string, Map<string, Response>>();
+  stub("caches", {
+    open(name: string) {
+      const store = stores.get(name) ?? new Map<string, Response>();
+      stores.set(name, store);
       return {
         keys: () => Array.from(store.keys(), (url) => ({ url })),
-        match: (url) => store.get(url),
-        put: (url, response) => store.set(url, response),
+        match: (url: string) => store.get(url),
+        put: (url: string, response: Response) => store.set(url, response),
       };
     },
-    delete: (name) => stores.delete(name),
-  };
+    delete: (name: string) => stores.delete(name),
+  });
 
-  const requests = [];
-  t.mock.method(globalThis, "fetch", (_, options) => {
-    requests.push(options.headers.Range);
+  const requests: (string | null)[] = [];
+  recordFetch((_, options) => {
+    requests.push(new Headers(options.headers).get("Range"));
     // The first response crosses a checkpoint boundary, then fails verification.
     const pieces = requests.length === 1 ? ["abcd", "XXgh"] : ["ab", "cdefg", "h"];
-    return new Response(ReadableStream.from(pieces.map((s) => new TextEncoder().encode(s))));
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          for (const piece of pieces) controller.enqueue(new TextEncoder().encode(piece));
+          controller.close();
+        },
+      }),
+    );
   });
-  const progress = [];
-  const track = (_, bytes) => progress.push(bytes);
+  const progress: number[] = [];
+  const track = (_: string, bytes: number) => progress.push(bytes);
   const install = () => installPdf(pack, track, () => {});
   await assert.rejects(install, ReloadRequired);
-  const partial = stores.get("read-parts-test-model");
+  const partial = stores.get("read-parts-test-model")!;
   assert.equal(partial.size, 1);
   const saved = [...partial.values()][0];
   progress.length = 0;
@@ -57,7 +87,7 @@ test("a CDN that ignores Range streams verified checkpoints and resumes at the f
   assert.equal([...partial.values()][0], saved);
   assert.equal(progress[0], 3);
   assert.equal(Math.max(...progress), 8);
-  assert.equal(await [...stores.get("read-pack-test").values()][0].text(), "abcdefgh");
+  assert.equal(await [...stores.get("read-pack-test")!.values()][0].text(), "abcdefgh");
   assert.equal(stores.has("read-parts-test-model"), false);
 });
 
@@ -87,7 +117,7 @@ test("lossless clip storage preserves WAV bytes even across signed overflow", as
 
 test("token budgets keep long ordinary paragraphs but split dense text at Unicode boundaries", () => {
   const text = "word ".repeat(110).trim();
-  const tokenizer = { encode: (s) => s.split(/\s+/) };
+  const tokenizer = { encode: (s: string) => s.split(/\s+/) };
   assert.deepEqual(
     passages(text, tokenizer).map((p) => p.text),
     [text],
@@ -98,6 +128,20 @@ test("token budgets keep long ordinary paragraphs but split dense text at Unicod
   assert.ok(
     parts.every((p) => p.text.isWellFormed() && new TextEncoder().encode(p.text).length <= 160),
   );
+});
+
+test("generation ETA measures words within passages, not passage count or playback time", () => {
+  const clock = new ArticleClock([10, 90].map((length) => ({ words: Array(length) })));
+  const estimate = new GenerationEstimate(5000, 0);
+  assert.deepEqual(estimate.sample(5100, clock, 0, 1), { done: 1, seconds: null });
+  assert.deepEqual(estimate.sample(5500, clock, 0, 5), { done: 5, seconds: 9.5 });
+  // Expanded abbreviations can't make an unfinished passage appear complete.
+  assert.equal(estimate.sample(5800, clock, 0, 13).done, 9);
+  clock.add(0, 6);
+  assert.deepEqual(estimate.sample(6000, clock, 1, 0), { done: 10, seconds: 9 });
+  assert.deepEqual(estimate.sample(7000, clock, 1, 10), { done: 20, seconds: 8 });
+  const retry = new GenerationEstimate(30000, clock.generated);
+  assert.deepEqual(retry.sample(31000, clock, 1, 10), { done: 20, seconds: 8 });
 });
 
 test("article clock uses measured audio and estimates only missing words", () => {
@@ -124,39 +168,34 @@ test("the media clock can skip many passages in either direction after suspensio
   assert.equal(passageAt(clips, 1.249), 0);
 });
 
-test("progressive playback receives the same continuous MP3 as the download", async (t) => {
-  const { Worker } = await import("node:worker_threads");
+test("progressive playback receives the same continuous MP3 as the download", async () => {
   const { Mp3Encoder } = await import("@breezystack/lamejs");
-  const { once } = await import("node:events");
-  const worker = new Worker(
-    `
-    const { parentPort } = require("node:worker_threads");
-    globalThis.self = { postMessage: (data) => parentPort.postMessage(data) };
-    import("./web/mp3.js").then(() => {
-      parentPort.on("message", (data) => self.onmessage({ data }));
-    });
-  `,
-    { eval: true },
-  );
-  t.after(() => worker.terminate());
-
+  const worker = new Worker(new URL("../web/mp3.ts", import.meta.url));
   const samples = Float32Array.from({ length: 24000 }, (_, i) => Math.sin(i / 10) / 2);
-  const first = once(worker, "message");
-  worker.postMessage({ blob: encodeWav(samples.slice(0, 7300)), last: false, stream: true });
-  const [prefix] = await first;
-  assert.ok(prefix.bytes.byteLength > 0);
-  const last = once(worker, "message");
-  worker.postMessage({
-    blob: await compressClip(encodeWav(samples.slice(7300))), last: true, stream: true,
+  const chunks: ArrayBuffer[] = [];
+  const result = new Promise<Blob>((resolve, reject) => {
+    worker.onerror = reject;
+    worker.onmessage = ({ data }: MessageEvent<EncodeResult>) => {
+      if (data instanceof Blob) resolve(data);
+      else if ("error" in data) reject(new Error(data.error));
+      else chunks.push(data.bytes);
+    };
   });
-  const [suffix] = await last;
-  const [audio] = await once(worker, "message");
-  const playback = new Blob([prefix.bytes, suffix.bytes]);
+  worker.postMessage({ blob: encodeWav(samples.slice(0, 7300)), last: false, stream: true });
+  worker.postMessage({
+    blob: await compressClip(encodeWav(samples.slice(7300))),
+    last: true,
+    stream: true,
+  });
+  const audio = await result.finally(() => worker.terminate());
+  assert.equal(chunks.length, 2);
+  assert.ok(chunks[0].byteLength > 0);
+  const playback = new Blob(chunks);
   assert.deepEqual(await playback.arrayBuffer(), await audio.arrayBuffer());
   assert.equal(audio.type, "audio/mpeg");
   const encoder = new Mp3Encoder(1, 24000, 64);
   const pcm = Int16Array.from(samples, (n) => Math.round(n * 32768));
-  const expected = new Blob([encoder.encodeBuffer(pcm), encoder.flush()]);
+  const expected = new Blob([encoder.encodeBuffer(pcm).slice(), encoder.flush().slice()]);
   assert.deepEqual(await audio.arrayBuffer(), await expected.arrayBuffer());
 });
 
@@ -170,7 +209,7 @@ test("saved checkpoints do not inflate the transfer rate", () => {
 
 test("download estimates weight elapsed time, not stream callback frequency", () => {
   const estimator = new DownloadEstimate(0);
-  const sample = (ms) => estimator.sample(ms, ms * 5_000, 100e6);
+  const sample = (ms: number) => estimator.sample(ms, ms * 5_000, 100e6);
   assert.equal(sample(400), "Estimating…");
   assert.equal(sample(1000), "5.0 MB/s · 19s left");
   for (const ms of [1100, 1300, 1500, 1700, 1800, 2500, 3200]) sample(ms);
@@ -194,7 +233,10 @@ test("sentence focus follows the text across audio clip boundaries", () => {
   const text = `First sentence. Second sentence. ${"Long ".repeat(60)}ending.`;
   const parts = passages(text, { encode: (piece) => Array.from(piece) });
   assert.ok(parts.length > 2);
-  assert.deepEqual(parts[0].words.map((word) => word.sentence), [0, 0, 1, 1]);
+  assert.deepEqual(
+    parts[0].words.map((word) => word.sentence),
+    [0, 0, 1, 1],
+  );
   for (const part of parts.slice(1)) {
     assert.ok(part.words.every((word) => word.sentence === 2));
   }
@@ -227,7 +269,7 @@ test("keep paragraphs together, wrapping long ones at sentence boundaries", () =
 
 test("shortcut links preserve query parameters and reject unsafe automatic requests", () => {
   const url = "https://example.org/story?one=a+b&two=%23a&token=a=b";
-  const link = (value) => "#url=" + encodeURIComponent(value);
+  const link = (value: string) => "#url=" + encodeURIComponent(value);
   assert.equal(sharedLink(link(url + "#section")), url);
   assert.equal(sharedLink(link("http://example.org/story")), "http://example.org/story");
   assert.throws(() => sharedLink(link(url) + "&url=https://example.net"));
@@ -249,7 +291,7 @@ test("shortcut links preserve query parameters and reject unsafe automatic reque
 
 test("share targets distinguish standalone Android links from shared prose", () => {
   const url = "https://example.org/hello?a=b+c&next=%23";
-  const hash = (fields) => "#" + new URLSearchParams(fields);
+  const hash = (fields: Record<string, string>) => "#" + new URLSearchParams(fields);
   assert.deepEqual(sharedInput(hash({ url })), { url, text: "" });
   assert.deepEqual(sharedInput(hash({ text: url + "#top" })), { url, text: "" });
   const text = "Look here: " + url + "\n\nMore text & ☕.";
@@ -261,8 +303,8 @@ test("share targets distinguish standalone Android links from shared prose", () 
   assert.throws(() => sharedInput("#share-error=invalid"));
 });
 
-test("pasted text stays local, including embedded URLs", async (t) => {
-  const fetch = t.mock.method(globalThis, "fetch", () => {
+test("pasted text stays local, including embedded URLs", async () => {
+  const fetch = recordFetch(() => {
     throw new Error("unexpected request");
   });
   const input = await importArticle({
@@ -277,11 +319,11 @@ test("pasted text stays local, including embedded URLs", async (t) => {
   assert.equal((await importArticle({ text: only })).text, only);
   await assert.rejects(importArticle({ url: only, text: "also pasted" }), /choose one/i);
   await assert.rejects(importArticle({ url: "not a URL" }), /valid URL/i);
-  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(fetch.length, 0);
 });
 
-test("the URL field defaults to HTTPS and respects an explicit HTTP scheme", async (t) => {
-  const requests = t.mock.method(globalThis, "fetch", async () => new Response("not HTML"));
+test("the URL field defaults to HTTPS and respects an explicit HTTP scheme", async () => {
+  const requests = recordFetch(async () => new Response("not HTML"));
   for (const [input, expected] of [
     ["samwho.dev/memory-allocation", "https://samwho.dev/memory-allocation"],
     [" www.example.org ", "https://www.example.org/"],
@@ -289,36 +331,35 @@ test("the URL field defaults to HTTPS and respects an explicit HTTP scheme", asy
     ["http://example.org/story", "http://example.org/story"],
   ]) {
     await assert.rejects(importArticle({ url: input }), /HTML/);
-    assert.equal(requests.mock.calls.at(-1).arguments[0].href, expected);
+    assert.equal(String(requests.at(-1)![0]), expected);
   }
   for (const input of ["ftp://example.org", "javascript:alert(1)", "/example.org/story"]) {
     await assert.rejects(importArticle({ url: input }), /valid URL/);
   }
-  assert.equal(requests.mock.callCount(), 4);
+  assert.equal(requests.length, 4);
   assert.equal((await importArticle({ text: "example.org/story" })).text, "example.org/story");
-  assert.equal(requests.mock.callCount(), 4);
+  assert.equal(requests.length, 4);
 });
 
-test("a blocked page gets one same-origin POST containing only the URL without a fragment", async (t) => {
+test("a blocked page gets one same-origin POST containing only the URL without a fragment", async () => {
   const link = "https://samwho.dev/memory-allocation";
-  const requests = t.mock.method(globalThis, "fetch", async (url) => {
+  const requests = recordFetch(async (url) => {
     if (url === "./article")
       return new Response("<html>Article</html>", { headers: { "x-article-type": "html" } });
     throw new TypeError("Failed to fetch");
   });
-  const stages = [];
-  const original = globalThis.Worker;
-  t.after(() => {
-    if (original) globalThis.Worker = original;
-    else delete globalThis.Worker;
-  });
-  globalThis.Worker = class {
-    postMessage({ bytes }) {
-      assert.equal(new TextDecoder().decode(bytes), "<html>Article</html>");
-      this.onmessage({ data: { title: "Memory Allocation", text: "A paragraph." } });
-    }
-    terminate() {}
-  };
+  const stages: string[] = [];
+  stub(
+    "Worker",
+    class {
+      onmessage!: (event: { data: Article }) => void;
+      postMessage({ bytes }: { bytes: Uint8Array }) {
+        assert.equal(new TextDecoder().decode(bytes), "<html>Article</html>");
+        this.onmessage({ data: { title: "Memory Allocation", text: "A paragraph." } });
+      }
+      terminate() {}
+    },
+  );
   const result = await importArticle({ url: link + "#start" }, (stage) => stages.push(stage));
   assert.equal(result.title, "Memory Allocation");
   assert.equal(result.text, "A paragraph.");
@@ -326,45 +367,42 @@ test("a blocked page gets one same-origin POST containing only the URL without a
   assert.match(stages[0], /browser/);
   assert.match(stages[1], /server/);
   assert.match(stages[2], /Extracting/);
-  assert.equal(requests.mock.callCount(), 2);
-  const [url, direct] = requests.mock.calls[0].arguments;
-  assert.equal(url.href, link);
+  assert.equal(requests.length, 2);
+  const [url, direct] = requests[0];
+  assert.equal(String(url), link);
   assert.equal(direct.mode, "cors");
-  const [endpoint, fallback] = requests.mock.calls[1].arguments;
+  const [endpoint, fallback] = requests[1];
   assert.equal(endpoint, "./article");
   assert.equal(fallback.method, "POST");
   assert.equal(fallback.mode, "same-origin");
   assert.equal(fallback.redirect, "error");
-  assert.deepEqual(JSON.parse(fallback.body), { url: link });
+  assert.deepEqual(JSON.parse(String(fallback.body)), { url: link });
   for (const options of [direct, fallback]) {
     assert.equal(options.credentials, "omit");
     assert.equal(options.cache, "no-store");
   }
 });
 
-test("a failing fallback stops and suggests pasting text", async (t) => {
-  const requests = t.mock.method(
-    globalThis,
-    "fetch",
-    async () => new Response(null, { status: 403 }),
-  );
+test("a failing fallback stops and suggests pasting text", async () => {
+  const requests = recordFetch(async () => new Response(null, { status: 403 }));
   await assert.rejects(importArticle({ url: "https://example.org" }), /paste/i);
-  assert.equal(requests.mock.callCount(), 2);
+  assert.equal(requests.length, 2);
 });
 
-test("known non-HTML, oversized and local pages aren't sent to the server", async (t) => {
-  const requests = t.mock.method(globalThis, "fetch", async (url) => {
+test("known non-HTML, oversized and local pages aren't sent to the server", async () => {
+  const requests = recordFetch(async (url) => {
+    assert.ok(url instanceof URL);
     if (url.hostname === "localhost") throw new TypeError();
     if (url.pathname === "/large")
       return new Response("large", {
-        headers: { "Content-Type": "text/html", "Content-Length": 100 * 1024 * 1024 + 1 },
+        headers: { "Content-Type": "text/html", "Content-Length": String(100 * 1024 * 1024 + 1) },
       });
     return new Response("text");
   });
   await assert.rejects(importArticle({ url: "https://example.org/image" }), /HTML/);
   await assert.rejects(importArticle({ url: "https://example.org/large" }), /100 MiB/);
   await assert.rejects(importArticle({ url: "http://localhost/" }), /paste/i);
-  assert.equal(requests.mock.callCount(), 3);
+  assert.equal(requests.length, 3);
 });
 
 test("sniff PDFs across chunk boundaries, retain original bytes and reject other types", async () => {
@@ -393,7 +431,7 @@ test("PDF blocks use model reading order, skip furniture and undo line hyphenati
   const boxes = new Float32Array([
     22, 0.99, 400, 50, 700, 300, 14, 12, 0.95, 0, 0, 700, 40, 1, 22, 0.8, 0, 50, 350, 300, 4,
   ]);
-  const run = (x, y, text) => ({ x, y, w: 50, h: 10, text });
+  const run = (x: number, y: number, text: string) => ({ x, y, w: 50, h: 10, text });
   const blocks = pageBlocks(boxes, [
     run(410, 60, "Second"),
     run(10, 20, "Header"),
@@ -420,7 +458,7 @@ test("trim padding only outside speech and keep longer breaks between paragraphs
     [part, part, 90],
     [part, { paragraph: 1 }, 420],
     [{ ...part, text: "Still speaking," }, part, 90],
-  ]) {
+  ] as const) {
     const clip = trimPadding(audio, rate, current, next);
     assert.deepEqual(clip, audio.slice(140 * ms, (1400 + tail) * ms));
   }

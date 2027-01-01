@@ -354,6 +354,9 @@ footer {
   border-top: 1px solid var(--line);
   padding-block: 0.2rem calc(0.65rem + var(--bottom));
 }
+#playing:not(:empty) + #generation {
+  display: none;
+}
 .player-status,
 .playback-time {
   font-size: 0.875rem;
@@ -393,9 +396,8 @@ footer {
   cursor: help;
   color: var(--secondary);
 }
-#save-pending .spinner {
-  border-color: currentColor;
-  border-inline-end-color: transparent;
+#save-pending svg {
+  opacity: 0.65;
 }
 #save:is(:hover, :focus-visible),
 #save-pending:is(:hover, :focus-visible) {
@@ -426,10 +428,19 @@ footer {
   padding: 0;
   cursor: pointer;
 }
+@property --generated {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 0%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #seek { transition: --generated 140ms linear; }
+}
 #seek {
   --muted-fill: color-mix(in srgb, var(--link) 38%, var(--paper));
   --track: linear-gradient(to right, var(--link) var(--played), transparent var(--played)),
-    var(--generated, none), var(--line);
+    linear-gradient(to right, var(--muted-fill) var(--generated, 0%), transparent var(--generated, 0%)),
+    var(--line);
   appearance: none;
   border: 0;
   background: transparent;

@@ -3,7 +3,7 @@
 // the high bytes of neighboring speech samples are highly predictable.
 const packed = "application/x-reader-delta-gzip";
 const header = 44;
-export async function compressClip(blob) {
+export async function compressClip(blob: Blob) {
   if (
     typeof CompressionStream !== "function" ||
     typeof DecompressionStream !== "function" ||
@@ -25,7 +25,7 @@ export async function compressClip(blob) {
   return result.size < blob.size ? result.slice(0, result.size, packed) : blob;
 }
 
-export async function restoreClip(blob) {
+export async function restoreClip(blob: Blob) {
   if (blob.type !== packed) return blob;
   const input = await new Response(
     blob.stream().pipeThrough(new DecompressionStream("gzip")),

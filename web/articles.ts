@@ -1,14 +1,25 @@
-import { extractPdf } from "./pdf.js";
+import { extractPdf } from "./pdf.ts";
 
+import type {
+  Article,
+  ExtractedArticle,
+  ExtractRequest,
+  ExtractResult,
+  Passage,
+  Report,
+} from "./types.ts";
+
+type PreparePdf = () => void | Promise<void>;
+const offline = () => navigator.onLine === false;
 const limit = 100 * 1024 * 1024;
 const tooLarge = "Document is larger than 100 MiB.";
 const unsupported = "This link isn’t an HTML page or PDF.";
 
-async function loadUrl(target, report, preparePdf) {
+async function loadUrl(target: URL, report: Report, preparePdf: PreparePdf) {
   if (!["http:", "https:"].includes(target.protocol) || target.username || target.password)
     throw new Error("Use a public HTTP or HTTPS link without credentials.");
-  const offline = "Links need a connection. You can still paste the text offline.";
-  if (navigator.onLine === false) throw new Error(offline);
+  const offlineMessage = "Links need a connection. You can still paste the text offline.";
+  if (offline()) throw new Error(offlineMessage);
   target.hash = "";
   report("Fetching the article in your browser…");
   let response;
@@ -25,7 +36,7 @@ async function loadUrl(target, report, preparePdf) {
       throw new Error("Article unavailable");
     }
   } catch {
-    if (navigator.onLine === false) throw new Error(offline);
+    if (offline()) throw new Error(offlineMessage);
     response = await fetchArticle(target, report);
   }
   const { bytes, pdf } = await readDocument(response);
@@ -37,7 +48,7 @@ async function loadUrl(target, report, preparePdf) {
   return parse(bytes, target.href);
 }
 
-function publicLink(target) {
+function publicLink(target: URL) {
   const name = target.hostname.replace(/\.+$/, "");
   const local = !name.includes(".") || /\.(localhost|local|internal)$|^[\d.]+$/.test(name);
   return !local && !target.port && target.href.length <= 4096;
@@ -45,13 +56,13 @@ function publicLink(target) {
 
 // Unlike the editable URL field, a shared link can trigger a fetch without
 // a click. Accept only one complete, public HTTP(S) article URL.
-export function sharedLink(hash) {
+export function sharedLink(hash: string) {
   const params = new URLSearchParams(hash.slice(1));
   return validateSharedUrl(params.size === 1 ? params.get("url") : null);
 }
 
-function validateSharedUrl(raw) {
-  if (/^https?:\/\/\S+$/i.test(raw) && URL.canParse(raw)) {
+function validateSharedUrl(raw: string | null) {
+  if (raw && /^https?:\/\/\S+$/i.test(raw) && URL.canParse(raw)) {
     const target = new URL(raw);
     target.hash = "";
     if (!target.username && !target.password && publicLink(target)) return target.href;
@@ -61,19 +72,18 @@ function validateSharedUrl(raw) {
 
 // Android often puts a shared URL in the text field. Only promote a
 // standalone link; prose containing links must stay local like pasted text.
-export function sharedInput(hash) {
+export function sharedInput(hash: string) {
   if (hash.startsWith("#url=")) return { url: sharedLink(hash), text: "" };
   const params = new URLSearchParams(hash.slice(1));
   const text = params.get("text")?.trim();
-  if (params.get("share-error") === "length" || text?.length > 100000)
+  if (params.get("share-error") === "length" || (text?.length ?? 0) > 100000)
     throw new Error("Please keep articles under 100,000 characters.");
   if (params.size !== 1 || !text) throw new Error("Share an article link or some text.");
-  if (/^https?:\/\/\S+$/i.test(text))
-    return { url: validateSharedUrl(text), text: "" };
+  if (/^https?:\/\/\S+$/i.test(text)) return { url: validateSharedUrl(text), text: "" };
   return { url: "", text };
 }
 
-async function fetchArticle(target, report) {
+async function fetchArticle(target: URL, report: Report) {
   // Only a standalone URL can reach here. Never put it in a query string,
   // follow a redirect with the POST body, or forward the browser's cookies.
   if (publicLink(target)) {
@@ -100,7 +110,7 @@ async function fetchArticle(target, report) {
   );
 }
 
-export async function readDocument(response) {
+export async function readDocument(response: Response) {
   if (!response.body) throw new Error(unsupported);
   if (Number(response.headers.get("content-length")) > limit) {
     await response.body.cancel();
@@ -131,7 +141,8 @@ export async function readDocument(response) {
   try {
     bytes = new Uint8Array(await new Response(checked).arrayBuffer());
   } catch (error) {
-    if (error.message === tooLarge || error.message === unsupported) throw error;
+    if (error instanceof Error && (error.message === tooLarge || error.message === unsupported))
+      throw error;
     throw new Error("Download interrupted or larger than 100 MiB. Try again.", { cause: error });
   }
   pdf &&= length >= signature.length;
@@ -139,18 +150,19 @@ export async function readDocument(response) {
   return { bytes, pdf };
 }
 
-function parse(bytes, url) {
+function parse(bytes: Uint8Array<ArrayBuffer>, url: string) {
   const worker = new Worker("./extract.js", { type: "module" });
-  let timer;
-  return new Promise((resolve, reject) => {
+  let timer: ReturnType<typeof setTimeout>;
+  return new Promise<ExtractedArticle>((resolve, reject) => {
     timer = setTimeout(
       () => reject(new Error("Extraction timed out. Paste the text instead.")),
       20000,
     );
-    worker.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(data));
+    worker.onmessage = ({ data }: MessageEvent<ExtractResult>) =>
+      "error" in data ? reject(new Error(data.error)) : resolve(data);
     worker.onerror = () =>
       reject(new Error("The offline extractor could not start. Reconnect and reload."));
-    worker.postMessage({ bytes, url }, [bytes.buffer]);
+    worker.postMessage({ bytes, url } satisfies ExtractRequest, [bytes.buffer]);
   }).finally(() => {
     clearTimeout(timer);
     worker.terminate();
@@ -159,16 +171,17 @@ function parse(bytes, url) {
 
 export async function importArticle(
   { url = "", text = "" },
-  report = () => {},
-  preparePdf = () => {},
-) {
+  report: Report = () => {},
+  preparePdf: PreparePdf = () => {},
+): Promise<Article> {
   url = url.trim();
   text = text.trim();
   if (!url && !text) throw new Error("Enter an article URL or paste some text.");
   if (url && text) throw new Error("Choose one: clear the URL or the pasted text.");
   if (text.length > 100000) throw new Error("Please keep articles under 100,000 characters.");
 
-  let title = "", author;
+  let title = "";
+  let author: string | undefined;
   if (url) {
     // Infer HTTPS only for a bare domain, not relative paths or other schemes.
     const address = url.replace(/^\/\//, "");
@@ -197,12 +210,15 @@ export async function importArticle(
 // can hit its independent audio-frame limit, especially at a slow cadence.
 export const passageLimit = 160;
 
-export function passages(text, tokenizer) {
+export function passages(
+  text: string,
+  tokenizer: { encode(text: string): { length: number } },
+): Passage[] {
   const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
   const out = [];
   for (const [paragraph, p] of text.split("\n\n").entries()) {
     const ends = Array.from(sentences.segment(p), ({ index, segment }) => index + segment.length);
-    const fits = (piece) => tokenizer.encode(piece.trim()).length <= passageLimit;
+    const fits = (piece: string) => tokenizer.encode(piece.trim()).length <= passageLimit;
     let start = 0,
       sentence = 0,
       wordSentence = 0;

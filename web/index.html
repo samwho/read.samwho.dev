@@ -108,6 +108,10 @@
             <div class="controls">
               <div class="player-status">
                 <span id="playing" role="status"></span>
+                <span id="generation" hidden>
+                  Generating audio…
+                  <progress class="sr" id="generation-progress" aria-label="Audio generation"></progress>
+                </span>
                 <button id="retry-generation" hidden>Retry generation</button>
               </div>
               <button id="speed" popovertarget="speed-options" aria-label="Playback speed: 1×">1×</button>
@@ -125,14 +129,15 @@
                 <div id="audio-download">
                   <button id="save-pending" aria-label="MP3 download status"
                     popovertarget="save-hint" popovertargetaction="show" aria-expanded="false">
-                    <span class="spinner" aria-hidden="true"></span>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#download-icon"/></svg>
                   </button>
                   <div id="save-hint" role="tooltip" popover="auto">
                     You can download the MP3 once the audio has finished generating.
+                    <span id="generation-detail"></span>
                   </div>
                   <a id="save" download hidden aria-label="Download MP3" title="Download MP3">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M12 3v12m-5-5 5 5 5-5M4 15v3a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/>
+                      <path id="download-icon" d="M12 3v12m-5-5 5 5 5-5M4 15v3a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/>
                     </svg>
                   </a>
                   <button id="retry-export" hidden>Retry MP3</button>
@@ -156,23 +161,6 @@
         </footer>
       </section>
     </main>
-    <script type="module">
-      // Give feedback even if the app's own modules are slow or unreachable.
-      const opening = document.getElementById("opening");
-      const slow = setTimeout(() => (opening.hidden = false), 400);
-      const reload = opening.querySelector("a");
-      const stuck = setTimeout(() => (reload.hidden = false), 10000);
-      try {
-        await import("./app.js");
-        opening.hidden = true;
-      } catch (error) {
-        console.error(error);
-        opening.querySelector("span").textContent = "Couldn’t load the reader.";
-        opening.hidden = reload.hidden = false;
-      } finally {
-        clearTimeout(slow);
-        clearTimeout(stuck);
-      }
-    </script>
+    <!-- script -->
   </body>
 </html>

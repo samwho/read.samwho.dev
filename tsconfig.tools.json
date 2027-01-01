@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "types": ["bun", "@webgpu/types"] },
+  "include": ["build.ts", "tests/*.ts", "web/*.d.ts"]
+}

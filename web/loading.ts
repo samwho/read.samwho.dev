@@ -1,10 +1,12 @@
-import { DownloadEstimate } from "./download.js";
-import { ReloadRequired } from "./storage.js";
+import { DownloadEstimate } from "./download.ts";
+import { ReloadRequired } from "./storage.ts";
 
-const $ = (id) => document.getElementById(id);
+import type { Progress } from "../components/Progress";
+
+const $ = (id: string) => document.getElementById(id)!;
 const setup = $("setup");
 const status = $("status");
-const progress = $("progress");
+const progress = $("progress") as Progress;
 const retry = $("retry");
 
 // Report stages as they actually start. Sample bytes on a clock instead of
@@ -13,8 +15,10 @@ export function loading() {
   const started = performance.now();
   let step = started;
   let message = "";
-  let transfer;
-  let estimate;
+  let transfer:
+    | { label: string; bytes: number; total: number; phase: string; receiving: boolean }
+    | undefined;
+  let estimate: DownloadEstimate | undefined;
   retry.hidden = true;
   setup.hidden = true;
 
@@ -24,7 +28,7 @@ export function loading() {
     $("percent").textContent = $("amount").textContent = $("estimate").textContent = "";
   }
 
-  function report(text) {
+  function report(text: string) {
     if (text === message && !transfer) return;
     // PDF extraction continues in this task after the tools have downloaded.
     if (transfer) clearTransfer();
@@ -32,7 +36,7 @@ export function loading() {
     step = performance.now();
   }
 
-  function download(label, bytes, total, phase = "Downloading") {
+  function download(label: string, bytes: number, total: number, phase = "Downloading") {
     const now = performance.now();
     const receiving = phase === "Downloading";
     if (!transfer || bytes !== transfer.bytes || phase !== transfer.phase) step = now;
@@ -54,7 +58,7 @@ export function loading() {
     const seconds = Math.floor((now - step) / 1000);
     const elapsed = seconds ? seconds + "s elapsed" : "";
     let title = message;
-    if (transfer) {
+    if (transfer && estimate) {
       const { label, bytes, total, phase, receiving } = transfer;
       const speed = estimate.sample(now, bytes, total);
       // Tiny files alternate between checking and saving in milliseconds.
@@ -77,7 +81,7 @@ export function loading() {
   }
 
   const timer = setInterval(tick, 200);
-  function finish(error, retryAction) {
+  function finish(error?: unknown, retryAction?: () => void) {
     clearInterval(timer);
     clearTransfer();
     setup.hidden = !error;
@@ -85,13 +89,15 @@ export function loading() {
     if (!error) return;
     console.warn(error);
     status.textContent =
-      error.name === "QuotaExceededError"
+      error instanceof Error && error.name === "QuotaExceededError"
         ? "Not enough space for offline files. Free some space and retry."
-        : error.message;
+        : error instanceof Error
+          ? error.message
+          : String(error);
     const reload = error instanceof ReloadRequired;
     retry.textContent = reload ? "Reload" : "Retry";
     retry.hidden = false;
-    retry.onclick = reload ? () => location.reload() : retryAction;
+    retry.onclick = reload ? () => location.reload() : (retryAction ?? null);
   }
   return { report, download, finish };
 }

@@ -1,20 +1,31 @@
+import type { PDFPageProxy } from "pdfjs-dist";
+import type { LayoutResult, Report } from "./types.ts";
+
+interface Run {
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 // PP-DocLayoutV3: abstract, document title, paragraph title, text, vertical text.
 const prose = new Set([0, 6, 17, 22, 23]);
 
-function analyse(worker, pixels) {
-  let timer;
-  return new Promise((resolve, reject) => {
+function analyse(worker: Worker, pixels: Uint8ClampedArray) {
+  let timer: ReturnType<typeof setTimeout>;
+  return new Promise<Float32Array>((resolve, reject) => {
     timer = setTimeout(() => reject(new Error("PDF layout analysis timed out.")), 90000);
     worker.onerror = () => reject(new Error("Couldn’t start the PDF layout worker."));
-    worker.onmessage = ({ data }) =>
-      data.error ? reject(new Error(data.error)) : resolve(data.boxes);
+    worker.onmessage = ({ data }: MessageEvent<LayoutResult>) =>
+      "error" in data ? reject(new Error(data.error)) : resolve(data.boxes);
     worker.postMessage(pixels, [pixels.buffer]);
   }).finally(() => clearTimeout(timer));
 }
 
-function paragraph(runs) {
+function paragraph(runs: Run[]) {
   runs.sort((a, b) => a.y - b.y);
-  const lines = [];
+  const lines: Run[][] = [];
   for (const run of runs) {
     const line = lines.at(-1);
     if (!line || run.y - line[0].y > run.h * 0.5) lines.push([run]);
@@ -37,14 +48,14 @@ function paragraph(runs) {
     .replace(/\s+/g, " ");
 }
 
-export function pageBlocks(boxes, runs) {
+export function pageBlocks(boxes: Float32Array, runs: Run[]) {
   const blocks = [];
   let detected = false;
   for (let i = 0; i < boxes.length; i += 7) {
     const [type, score, left, top, right, bottom, order] = boxes.subarray(i, i + 7);
     if (score < 0.4) continue;
     detected = true;
-    if (prose.has(type)) blocks.push({ type, left, top, right, bottom, order, runs: [] });
+    if (prose.has(type)) blocks.push({ type, left, top, right, bottom, order, runs: [] as Run[] });
   }
   // A sparse page may have no confident detections at all. Preserve its
   // embedded text, but don't undo an explicit table/figure exclusion.
@@ -64,25 +75,25 @@ export function pageBlocks(boxes, runs) {
     .map((b) => ({ type: b.type, text: paragraph(b.runs) }));
 }
 
-async function readPage(page, worker, canvas) {
+async function readPage(page: PDFPageProxy, worker: Worker, canvas: HTMLCanvasElement) {
   const viewport = page.getViewport({ scale: 1 });
   const sx = 800 / viewport.width,
     sy = 800 / viewport.height;
   const { items } = await page.getTextContent();
   const runs = [];
   for (const item of items) {
-    if (!item.str?.trim()) continue;
+    if (!("str" in item) || !item.str.trim()) continue;
     const [x, baseline] = viewport.convertToViewportPoint(item.transform[4], item.transform[5]);
     const h = item.height * sy;
     runs.push({ text: item.str, x: x * sx, y: baseline * sy - h * 0.35, w: item.width * sx, h });
   }
   if (!runs.length) return null;
   await page.render({ canvas, viewport, transform: [sx, 0, 0, sy, 0, 0] }).promise;
-  const pixels = canvas.getContext("2d").getImageData(0, 0, 800, 800).data;
+  const pixels = canvas.getContext("2d")!.getImageData(0, 0, 800, 800).data;
   return pageBlocks(await analyse(worker, pixels), runs);
 }
 
-export async function extractPdf(bytes, report) {
+export async function extractPdf(bytes: Uint8Array<ArrayBuffer>, report: Report) {
   report("Opening PDF…");
   const pdfjs = await import("./vendor/pdf/pdf.min.mjs");
   pdfjs.GlobalWorkerOptions.workerSrc = "./vendor/pdf/pdf.worker.min.mjs";
@@ -96,7 +107,7 @@ export async function extractPdf(bytes, report) {
         throw new Error("Password-protected PDFs aren’t supported.");
       throw new Error("Couldn’t open this PDF.", { cause: error });
     });
-    const { info } = await pdf.getMetadata();
+    const { info } = (await pdf.getMetadata()) as { info: { Title?: string; Author?: string } };
     let title = info.Title?.trim(),
       text = "",
       hasText = false;

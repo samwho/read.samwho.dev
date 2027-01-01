@@ -1,9 +1,15 @@
+import type { Player } from "./player.ts";
+import type { Metadata } from "./types.ts";
+
 // Stream only with standard MediaSource support for raw MP3. Don't rely
 // on an iPhone keeping a ManagedMediaSource producer alive in the background.
 export class Mp3Stream {
   #source = new MediaSource();
-  #buffer;
-  #queue = [];
+  readonly url: string;
+  readonly ready: () => void;
+  readonly failed: () => void;
+  #buffer?: SourceBuffer;
+  #queue: ArrayBuffer[] = [];
   #finished = false;
   #closed = false;
 
@@ -11,7 +17,7 @@ export class Mp3Stream {
     return globalThis.MediaSource?.isTypeSupported?.("audio/mpeg") === true;
   }
 
-  constructor(ready, failed) {
+  constructor(ready: () => void, failed: () => void) {
     this.ready = ready;
     this.failed = failed;
     this.url = URL.createObjectURL(this.#source);
@@ -26,13 +32,13 @@ export class Mp3Stream {
         };
         this.#buffer.onerror = failed;
         this.#pump();
-      } catch (error) {
-        failed(error);
+      } catch {
+        failed();
       }
     };
   }
 
-  append(bytes) {
+  append(bytes: ArrayBuffer) {
     this.#queue.push(bytes);
     this.#pump();
   }
@@ -45,10 +51,10 @@ export class Mp3Stream {
   #pump() {
     if (this.#closed || !this.#buffer || this.#buffer.updating) return;
     try {
-      if (this.#queue.length) this.#buffer.appendBuffer(this.#queue.shift());
+      if (this.#queue.length) this.#buffer.appendBuffer(this.#queue.shift()!);
       else if (this.#finished && this.#source.readyState === "open") this.#source.endOfStream();
-    } catch (error) {
-      this.failed(error);
+    } catch {
+      this.failed();
     }
   }
 
@@ -63,8 +69,8 @@ export class Mp3Stream {
 
 // Support varies by browser and action; missing system controls must never
 // prevent an article from playing through the in-page controls.
-export function mediaControls(player, { title, author }) {
-  const audioSession = navigator.audioSession;
+export function mediaControls(player: Player, { title, author }: Metadata) {
+  const audioSession = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
   const previous = audioSession?.type;
   try {
     if (audioSession) audioSession.type = "playback";
@@ -73,17 +79,26 @@ export function mediaControls(player, { title, author }) {
   }
 
   const session = navigator.mediaSession;
-  const actions = {
+  const actions: Partial<Record<MediaSessionAction, MediaSessionActionHandler>> = {
     play: () => player.play(),
     pause: () => player.pause(),
-    seekbackward: ({ seekOffset } = {}) => player.seekTime(player.time - (seekOffset ?? 15)),
-    seekforward: ({ seekOffset } = {}) => player.seekTime(player.time + (seekOffset ?? 15)),
-    seekto: ({ seekTime }) => player.seekTime(seekTime),
+    seekbackward: ({ seekOffset }) => player.seekTime(player.time - (seekOffset ?? 15)),
+    seekforward: ({ seekOffset }) => player.seekTime(player.time + (seekOffset ?? 15)),
   };
-  function setActions(install) {
+  // Let the OS scrub the native media element. A JS seekto handler and a
+  // separate position clock can race Safari's seek while the tab is suspended.
+  // Only the unfinished MediaSource has no finite duration of its own.
+  let reportingStream = false;
+  function clearStreamPosition() {
+    if (!reportingStream) return;
+    session.setPositionState?.();
+    reportingStream = false;
+  }
+
+  function setActions(install: boolean) {
     for (const [action, handler] of Object.entries(actions)) {
       try {
-        session.setActionHandler(action, install ? handler : null);
+        session.setActionHandler(action as MediaSessionAction, install ? handler : null);
       } catch {
         /* Unsupported action. */
       }
@@ -107,12 +122,17 @@ export function mediaControls(player, { title, author }) {
     update() {
       if (!session) return;
       session.playbackState = player.audio.paused ? "paused" : "playing";
-      if (player.duration > 0) {
+      const { audio } = player;
+      if (audio.duration !== Infinity) return clearStreamPosition();
+      if (audio.seeking || !audio.buffered.length) return;
+      const duration = audio.buffered.end(audio.buffered.length - 1);
+      if (duration > 0 && Number.isFinite(duration)) {
         session.setPositionState?.({
-          duration: player.duration,
-          playbackRate: player.rate,
-          position: Math.min(player.time, player.duration),
+          duration,
+          playbackRate: audio.playbackRate,
+          position: Math.min(audio.currentTime, duration),
         });
+        reportingStream = true;
       }
     },
     close() {
@@ -120,10 +140,10 @@ export function mediaControls(player, { title, author }) {
         setActions(false);
         session.metadata = null;
         session.playbackState = "none";
-        session.setPositionState?.();
+        clearStreamPosition();
       }
       try {
-        if (audioSession) audioSession.type = previous;
+        if (audioSession && previous) audioSession.type = previous;
       } catch {
         /* The platform owns the audio session. */
       }

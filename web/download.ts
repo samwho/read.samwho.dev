@@ -2,14 +2,21 @@
 // Use the lower rate: respond quickly to slowdowns without promising an
 // implausible finish time on the strength of a single burst.
 export class DownloadEstimate {
-  constructor(now, saved = 0) {
+  private start: number;
+  private last: number;
+  private active: number;
+  private bytes: number;
+  private fast: number;
+  private slow: number;
+
+  constructor(now: number, saved = 0) {
     this.start = this.last = this.active = now;
     this.bytes = saved;
     this.fast = this.slow = 0;
   }
 
   // Sample cumulative network bytes on a timer, not once per stream chunk.
-  sample(now, bytes, total) {
+  sample(now: number, bytes: number, total: number) {
     if (bytes >= total) return "Finishing…";
     if (bytes > this.bytes) this.active = now;
     if (now - this.active >= 5000) {
@@ -38,7 +45,7 @@ export class DownloadEstimate {
   }
 }
 
-function remaining(seconds) {
+export function remaining(seconds: number) {
   if (seconds < 1) return "<1s";
   if (seconds < 60) return Math.ceil(seconds) + "s";
   // Round longer estimates so individual chunks don't churn the countdown.

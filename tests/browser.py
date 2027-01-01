@@ -563,7 +563,8 @@ def check(browser, profile):
             "document.querySelector('#copy .spoken')?.textContent !== 'Reading'"
         )
         page.evaluate("actions.pause()")
-        assert page.inner_text("#playing") == "Paused"
+        assert not page.inner_text("#playing")
+        assert page.get_attribute("#play", "aria-label") == "Play"
         assert page.locator("#copy p.current").count() == 0
         page.wait_for_selector("#save:visible")
         assert page.is_hidden("#save-pending")
@@ -590,7 +591,24 @@ def check(browser, profile):
         page.wait_for_selector('[data-index="0"] .spoken')
         assert page.evaluate("audio.src") == track
         # Also exercise the single-file path on browsers without streaming MP3.
-        page.evaluate("window.MediaSource = undefined")
+        page.evaluate("""() => {
+            window.MediaSource = undefined;
+            window.positionOverrides = [];
+            const session = navigator.mediaSession;
+            const setPosition = session.setPositionState.bind(session);
+            session.setPositionState = state => {
+                if (state) positionOverrides.push(state);
+                setPosition(state);
+            };
+            const generation = document.querySelector('#generation');
+            const seek = document.querySelector('#seek');
+            window.sawGeneration = false;
+            new MutationObserver(() => {
+                const fill = parseFloat(seek.style.getPropertyValue('--generated'));
+                if (generation.innerText.includes('Generating audio…') && fill > 0 && fill < 100)
+                    window.sawGeneration = true;
+            }).observe(seek, {attributeFilter: ['style']});
+        }""")
         assert choose(page, "Maeve") == "Maeve"
         page.wait_for_function("!audio.paused && audio.currentTime > 0")
         assert not page.inner_text("#playing")
@@ -600,6 +618,31 @@ def check(browser, profile):
             .startswith("Reading")
         )
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert page.evaluate("sawGeneration") and page.is_hidden("#generation")
+        assert page.eval_on_selector("#seek", "s => s.style.getPropertyValue('--generated')") == "100%"
+        assert page.locator("footer s-progress, footer .spinner").count() == 0
+        # Simulate the OS seeking the finished track while rendering is suspended.
+        # Nothing should republish the old position, including when paused.
+        assert page.evaluate("!actions.seekto && !positionOverrides.length")
+        native = page.evaluate("audio.src")
+        play_y = page.locator("#play").bounding_box()["y"]
+        page.evaluate("""() => {
+            actions.pause();
+            Object.defineProperty(document, 'hidden', {value: true, configurable: true});
+            document.dispatchEvent(new Event('visibilitychange'));
+            audio.currentTime = audio.duration - 0.5;
+        }""")
+        page.wait_for_function("!audio.seeking && audio.currentTime > audio.duration - 1")
+        page.evaluate("""() => {
+            delete document.hidden;
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        assert page.evaluate("audio.paused && document.querySelector('#next').disabled")
+        assert page.locator("#play").bounding_box()["y"] == play_y
+        page.evaluate("audio.currentTime = 1; actions.play()")
+        page.wait_for_selector('[data-index="0"] .spoken')
+        assert page.evaluate("audio.currentTime >= 1 && !positionOverrides.length")
+        assert page.evaluate("audio.src") == native
         page.reload()
         wait_ready(page, cached=True)
         assert not page.input_value("#source") and not page.text_content("#copy")

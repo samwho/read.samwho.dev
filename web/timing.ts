@@ -1,9 +1,14 @@
+import type { Passage, SpeechClip } from "./types.ts";
+
+type Words = { value: string }[];
+type Paragraph = { paragraph: Passage["paragraph"]; text?: string };
+
 // Speech can have padding at both ends of each utterance. Only shorten quiet edges, never
 // pauses within speech. Leave room for breaths, soft consonants and releases.
-export function trimPadding(pcm, rate, part, next) {
+export function trimPadding(pcm: Float32Array, rate: number, part: Paragraph, next?: Paragraph) {
   const frame = Math.round(rate / 100); // 10 ms
   const threshold = 10 ** (-55 / 10); // mean square, -55 dBFS
-  function quiet(start) {
+  function quiet(start: number) {
     let energy = 0;
     for (let i = start; i < start + frame; i++) energy += pcm[i] ** 2;
     return energy < frame * threshold;
@@ -23,8 +28,8 @@ export function trimPadding(pcm, rate, part, next) {
 
 // Fallback when a clip lacks timestamps: share the *voiced* frames of this actual
 // utterance among its words. A pause shouldn't eat into the next word.
-export function estimate(pcm, words) {
-  const energy = [];
+export function estimate(pcm: Float32Array, words: Words) {
+  const energy: number[] = [];
   for (let i = 0; i < pcm.length; i += 480) {
     let sum = 0;
     for (let j = i; j < Math.min(i + 480, pcm.length); j++) sum += pcm[j] ** 2;
@@ -45,7 +50,7 @@ export function estimate(pcm, words) {
 
 // Let the eye lead the audio slightly without advancing sentence focus.
 // Measure in real milliseconds and shorten the lead for quick words.
-export function wordFrame(starts, time, rate) {
+export function wordFrame(starts: number[], time: number, rate: number) {
   let word = 0;
   while (word + 1 < starts.length && starts[word + 1] <= time) word++;
   const onset = starts[word + 1];
@@ -65,10 +70,15 @@ export function wordFrame(starts, time, rate) {
 // Phonon returns normalized words, not character offsets. Most match our
 // whitespace spans one-to-one. When punctuation joins words or a long word
 // splits, match their letters in order without shifting later highlights.
-export function wordStarts({ words }, timestamps, samples, rate) {
+export function wordStarts(
+  { words }: { words: Words },
+  timestamps: SpeechClip["wordTimestamps"] | undefined,
+  samples: Float32Array,
+  rate: number,
+) {
   if (!timestamps?.length) return estimate(samples, words);
   const removed = samples.byteOffset / samples.BYTES_PER_ELEMENT / rate;
-  const clean = (text) =>
+  const clean = (text: string) =>
     text
       .normalize("NFKD")
       .replace(/[^\p{L}\p{N}]/gu, "")
@@ -84,7 +94,7 @@ export function wordStarts({ words }, timestamps, samples, rate) {
     if (direct) i = index;
     else {
       const needle = clean(value);
-      const next = needle && joined.indexOf(needle, position);
+      const next = joined.indexOf(needle, position);
       if (!needle || next < 0) return last;
       while (i + 1 < pieces.length && offset + pieces[i].length <= next)
         offset += pieces[i++].length;

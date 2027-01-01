@@ -1,3 +1,26 @@
+import type { Inventory, Pack } from "./packs.ts";
+import type { DownloadProgress, Report } from "./types.ts";
+
+interface Transfer {
+  path: string;
+  length: number;
+  range?: { start: number; end: number; size: number } | null;
+  done?: boolean;
+  counted?: number;
+}
+
+interface Part extends Transfer {
+  checkpoint: string;
+  digest: string;
+  cache: Cache;
+}
+
+type Job = { pack: Pack; cache: Cache; key: string; size: number } & (
+  | { hash: string }
+  | { stage: string; partial: Cache; parts: Part[] }
+);
+type Advance = (bytes: number) => void;
+
 export class ReloadRequired extends Error {}
 
 export function checkForUpdate() {
@@ -11,7 +34,7 @@ export function checkForUpdate() {
 
 // A forced refresh bypasses the worker for this navigation, even if every
 // model is cached. Registering an already active worker won't fire activate.
-async function connect(report) {
+async function connect(report: Report) {
   const workers = navigator.serviceWorker;
   const script = new URL("./sw.js", import.meta.url).href;
   const controlled = () => workers.controller?.scriptURL === script;
@@ -34,7 +57,7 @@ async function connect(report) {
   }
   if (controlled()) return;
 
-  await new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     const listeners = new AbortController();
     const { signal } = listeners;
     const timeout = setTimeout(
@@ -48,7 +71,7 @@ async function connect(report) {
         ),
       reconnect ? 8000 : 60000,
     );
-    function finish(error) {
+    function finish(error?: Error) {
       clearTimeout(timeout);
       listeners.abort();
       if (error) reject(error);
@@ -62,13 +85,13 @@ async function connect(report) {
       { signal },
     );
     if (reconnect) {
-      registration.active.postMessage("claim-reader");
+      registration!.active!.postMessage("claim-reader");
       checkForUpdate(); // An older worker might not understand claim-reader yet.
     } else {
-      registration.installing?.addEventListener(
+      registration!.installing?.addEventListener(
         "statechange",
         (event) => {
-          if (event.target.state === "redundant")
+          if ((event.target as ServiceWorker).state === "redundant")
             finish(new Error("Couldn’t save the reader. Check your connection and free space."));
         },
         { signal },
@@ -77,7 +100,7 @@ async function connect(report) {
   });
 }
 
-export async function startOffline(report) {
+export async function startOffline(report: Report): Promise<Inventory> {
   if (!isSecureContext || !navigator.serviceWorker || !window.caches) {
     throw new Error("Open the reader over HTTPS or localhost to enable offline speech.");
   }
@@ -95,37 +118,37 @@ export async function startOffline(report) {
   throw new ReloadRequired("Couldn’t open the model list. Reconnect and reload the reader.");
 }
 
-const cacheName = (pack) => "read-pack-" + pack.key;
-const url = (path) => new URL(path, import.meta.url).href;
+const cacheName = (pack: Pack) => "read-pack-" + pack.key;
+const url = (path: string) => new URL(path, import.meta.url).href;
 
 // Count cached files before measuring transfer speed. A resumed download
 // should neither count a cache hit as a burst nor include it in the ETA.
-async function missing(pack) {
+async function missing(pack: Pack) {
   const cache = await caches.open(cacheName(pack));
   const keys = new Set((await cache.keys()).map((request) => request.url));
   return pack.files.filter(([path]) => !keys.has(url(path)));
 }
 
-export async function installPacks(packs, progress, report) {
+export async function installPacks(packs: Inventory, progress: DownloadProgress, report: Report) {
   report("Checking saved speech model…");
   await install([packs.runtime, packs.phonon], "speech model", progress);
 }
 
-export async function installPdf(pack, progress, report) {
+export async function installPdf(pack: Pack, progress: DownloadProgress, report: Report) {
   report("Checking saved PDF tools…");
   await install([pack], "PDF tools", progress);
 }
 
 // Serialize competing tabs, not the connections within one transfer. Recheck
 // inside the lock: another tab may have just finished the entire installation.
-function install(packs, label, progress) {
+function install(packs: Pack[], label: string, progress: DownloadProgress) {
   const run = () => download(packs, label, progress);
   return navigator.locks ? navigator.locks.request("reader:" + label, run) : run();
 }
 
-async function download(packs, label, progress) {
-  const jobs = [];
-  const singles = [];
+async function download(packs: Pack[], label: string, progress: DownloadProgress) {
+  const jobs: Job[] = [];
+  const singles: Part[] = [];
   let total = 0,
     received = 0;
   for (const pack of packs) {
@@ -170,7 +193,7 @@ async function download(packs, label, progress) {
         const done = saved.has(checkpoint);
         total += length;
         if (done) received += length;
-        return { path, checkpoint, done, length, digest, range };
+        return { path, checkpoint, done, length, digest, range, cache: partial };
       });
       jobs.push({ pack, cache, key, size, stage, partial, parts });
     }
@@ -189,17 +212,18 @@ async function download(packs, label, progress) {
     received += saved - total;
     total = saved;
   }
-  const report = (phase) => progress(label, received, total, phase);
-  const advance = (bytes) => {
+  const report = (phase?: string) => progress(label, received, total, phase);
+  const advance = (bytes: number) => {
     received += bytes;
     report();
   };
   report();
-  if (singles.length) await fetchParts(singles, null, null, advance, label);
+  if (singles.length) await fetchParts(singles, null, advance, label);
   for (const job of jobs) {
-    const { pack, cache, key, size, hash, stage, partial, parts } = job;
-    if (parts) {
-      await fetchParts(parts, partial, pack.key, advance, label);
+    const { pack, cache, key, size } = job;
+    if ("parts" in job) {
+      const { parts, partial, stage } = job;
+      await fetchParts(parts, pack.key, advance, label);
       report("Saving");
       // Assemble in order without allocating another model-sized buffer.
       const body = assemble(parts, partial, size);
@@ -216,7 +240,7 @@ async function download(packs, label, progress) {
       const file = { path: key, length: size };
       for await (const { data, type } of transfer(file, pack.key, advance, label)) {
         report("Verifying");
-        await verify(data, hash, label);
+        await verify(data, job.hash, label);
         report("Saving");
         await cache.put(key, response(data, size, type));
       }
@@ -229,10 +253,10 @@ async function download(packs, label, progress) {
   }
 }
 
-function response(body, size, type) {
+function response(body: BodyInit, size: number, type: string | null) {
   return new Response(body, {
     headers: {
-      "Content-Type": type,
+      "Content-Type": type ?? "application/octet-stream",
       "Content-Length": String(size),
       "Cross-Origin-Embedder-Policy": "require-corp",
       "Cross-Origin-Resource-Policy": "same-origin",
@@ -240,21 +264,21 @@ function response(body, size, type) {
   });
 }
 
-async function verify(data, hash, label) {
+async function verify(data: Uint8Array<ArrayBuffer>, hash: string, label: string) {
   const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
   if (Array.from(sum, (b) => b.toString(16).padStart(2, "0")).join("") !== hash)
     throw new ReloadRequired(`Couldn’t verify ${label}. Reload to get matching files.`);
 }
 
-async function fetchParts(parts, cache, key, advance, label) {
+async function fetchParts(parts: Part[], key: string | null, advance: Advance, label: string) {
   const cancel = new AbortController();
-  async function fetchPart(part, fallback) {
+  async function fetchPart(part: Part, fallback?: Part[]) {
     for (let attempt = 0; ; attempt++) {
       try {
         const stream = transfer(part, key, advance, label, cancel.signal, fallback);
         for await (const { target, data } of stream) {
           await verify(data, target.digest, label);
-          await (target.cache ?? cache).put(
+          await target.cache.put(
             target.checkpoint,
             response(data, target.length, "application/octet-stream"),
           );
@@ -267,7 +291,7 @@ async function fetchParts(parts, cache, key, advance, label) {
           attempt >= 2 ||
           navigator.onLine === false ||
           error instanceof ReloadRequired ||
-          error.name === "QuotaExceededError"
+          (error instanceof Error && error.name === "QuotaExceededError")
         )
           throw error;
         await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
@@ -284,7 +308,7 @@ async function fetchParts(parts, cache, key, advance, label) {
   async function next() {
     while (todo.length) {
       cancel.signal.throwIfAborted();
-      await fetchPart(todo.shift());
+      await fetchPart(todo.shift()!);
     }
   }
   const workers = Array.from({ length: Math.min(4, todo.length) }, next);
@@ -297,10 +321,10 @@ async function fetchParts(parts, cache, key, advance, label) {
   }
 }
 
-function assemble(parts, cache, size) {
+function assemble(parts: Part[], cache: Cache, size: number) {
   let index = 0,
     bytes = 0;
-  return new ReadableStream({
+  return new ReadableStream<Uint8Array<ArrayBuffer>>({
     async pull(controller) {
       if (index === parts.length) {
         if (bytes !== size) throw new Error("Incomplete model");
@@ -312,7 +336,7 @@ function assemble(parts, cache, size) {
       if (!saved) throw new Error("Missing model checkpoint");
       const decoded = range
         ? saved
-        : new Response(saved.body.pipeThrough(new DecompressionStream("gzip")));
+        : new Response(saved.body!.pipeThrough(new DecompressionStream("gzip")));
       const chunk = new Uint8Array(await decoded.arrayBuffer());
       bytes += chunk.length;
       controller.enqueue(chunk);
@@ -320,7 +344,14 @@ function assemble(parts, cache, size) {
   });
 }
 
-async function* transfer(part, key, advance, label, signal, fallback) {
+async function* transfer<T extends Transfer>(
+  part: T,
+  key: string | null,
+  advance: Advance,
+  label: string,
+  signal?: AbortSignal,
+  fallback?: T[],
+) {
   const { path, length: size, range } = part;
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -351,8 +382,9 @@ async function* transfer(part, key, advance, label, signal, fallback) {
     // A full response starts at byte zero, even if we requested a later range
     // to resume. Consume saved spans without rewriting or counting them again.
     const targets = full ? fallback : [part];
+    if (!res.body) throw new Error("Missing response body");
     const reader = res.body.getReader();
-    let pending = new Uint8Array();
+    let pending: Uint8Array = new Uint8Array();
     for (const target of targets) {
       const data = target.done ? null : new Uint8Array(target.length);
       let offset = 0;
