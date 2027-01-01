@@ -516,6 +516,15 @@ def check(browser, profile):
         assert page.url == URL and page.is_visible("#bookmark-code")
         assert page.inner_text("#bookmark-code") == bookmark
         page.add_init_script("""
+            // Measure the first passage from the PCM sent to the encoder,
+            // independently of the player's progress, highlights and media clock.
+            window.Worker = class extends Worker {
+                postMessage(data, ...args) {
+                    if (data.blob && !data.last && !window.secondPassage)
+                        window.secondPassage = (data.blob.size - 44) / (24000 * 2);
+                    super.postMessage(data, ...args);
+                }
+            };
             window.Audio = class extends Audio {
                 constructor() {
                     super();
@@ -529,6 +538,19 @@ def check(browser, profile):
                 }
                 get seeking() { return this.holdSeek || super.seeking; }
                 get readyState() { return this.deferMetadata ? 0 : super.readyState; }
+                // During a stalled seek WebKit can report the requested time
+                // while the decoder is still playing from the beginning.
+                get currentTime() { return this.stalledAt ?? super.currentTime; }
+                set currentTime(value) {
+                    if (this.delayStart && (!super.currentTime || !this.dropped)) {
+                        this.dropped = true;
+                        this.stalledAt = value;
+                        return;
+                    }
+                    this.stalledAt = null;
+                    super.currentTime = value;
+                }
+                get mediaTime() { return super.currentTime; }
                 play() {
                     // Model gesture-gated playback and metadata deferred until play().
                     this.deferMetadata = false;
@@ -537,6 +559,13 @@ def check(browser, profile):
                         return Promise.reject(new DOMException("Tap required", "NotAllowedError"));
                     }
                     const started = super.play();
+                    const sample = () => {
+                        if (this.paused) return;
+                        if (!this.muted && !super.seeking && this.mediaTime > 0)
+                            this.firstAudible ??= this.mediaTime;
+                        else requestAnimationFrame(sample);
+                    };
+                    requestAnimationFrame(sample);
                     return this.delayStart ? started.then(() => new Promise(resolve => {
                         this.releaseStart = resolve;
                     })) : started;
@@ -570,6 +599,10 @@ def check(browser, profile):
         assert page.get_attribute("#play", "aria-label") == "Pause"
         page.wait_for_selector('[data-index="1"] .spoken', timeout=3000)
         page.wait_for_function("scrollY > 0 && !!clip.releaseStart", timeout=3000)
+        page.wait_for_function("clip.firstAudible > 0", timeout=3000)
+        actual, target = page.evaluate("[clip.firstAudible, secondPassage]")
+        assert target <= actual < target + 0.5, (actual, target)
+        page.wait_for_function("!clip.muted && clip.mediaTime > clip.firstAudible + 0.1", timeout=3000)
         assert page.evaluate("clip.src") == src
         assert page.locator("#play").bounding_box()["y"] == play_y
         page.click("#play")

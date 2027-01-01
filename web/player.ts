@@ -101,7 +101,7 @@ export class Player {
   #article: Metadata | null = null;
   #autoplay = true;
   #session: ReturnType<typeof mediaControls> | null = null;
-  #pending: number | null = null;
+  #pending: { position: number; attempts: number; retryAt: number } | null = null;
   #ended = false;
   #job = new AbortController();
   #tick = 0;
@@ -110,15 +110,14 @@ export class Player {
   constructor(events: PlayerEvents) {
     this.events = events;
     this.audio.preload = "auto";
-    this.audio.onloadedmetadata = () => this.#applySeek();
     // Native controls can start playback without going through play().
     this.audio.onplaying = () => this.#started();
     this.audio.ontimeupdate = () => {
+      if (this.#pending) this.#checkStart();
       if (!this.#tick && !document.hidden && !this.audio.paused) this.#started();
     };
     this.audio.onpause = () => {
-      if (!this.audio.ended && this.audio.paused && this.playing && this.#pending == null)
-        this.pause();
+      if (!this.audio.ended && this.audio.paused && this.playing) this.pause();
     };
     this.audio.onended = () => {
       if (!this.audio.ended) return;
@@ -246,9 +245,7 @@ export class Player {
         this.#session = mediaControls(this, this.#article!);
         this.audio.src = URL.createObjectURL(data);
         this.events.download(data);
-        // Some mobile browsers defer metadata until play() is called.
-        if (this.index === 0 && this.#pending === 0) this.#pending = null;
-        else this.audio.load();
+        if (this.index) this.#queueStart(this.#clips[this.index].start + priming);
         if (this.#autoplay) this.play();
       };
       const encode = (clip: Clip, index: number) => {
@@ -301,9 +298,9 @@ export class Player {
   async play() {
     if (this.playing || !this.#session) return;
     if (this.#ended && this.audio.ended) this.seek(0);
-    // Never wait for metadata to call play(): Safari may need this exact
-    // tap to begin loading. A pending seek is applied as soon as it can be.
-    this.#applySeek();
+    // Start inside the tap, even if Safari hasn't loaded metadata yet. Don't
+    // let the opening words escape while the decoder starts up for a seek.
+    if (this.#pending) this.audio.muted = true;
     const request = ++this.#request;
     try {
       this.audio.playbackRate = this.rate;
@@ -338,11 +335,11 @@ export class Player {
 
   #sync() {
     if (this.#ended || !this.#session || document.hidden) return;
-    // A seek can outlast the start of audible playback. Use the requested
-    // position until metadata arrives, then follow currentTime even if the
-    // browser hasn't cleared its seeking flag or delivered seeked yet.
-    this.#applySeek();
-    const time = this.#pending == null ? this.time : this.#clips[this.index].start + this.#pending;
+    if (this.#pending) {
+      this.#checkStart();
+      if (this.#pending) return;
+    }
+    const time = this.time;
     const index = passageAt(this.#clips, time);
     if (index !== this.index) {
       this.index = index;
@@ -376,6 +373,10 @@ export class Player {
     this.playing = false;
     this.#stopFollowing();
     this.audio.pause();
+    if (this.#pending) {
+      this.audio.muted = false;
+      this.#queueStart(this.#pending.position);
+    }
     this.events.state("");
     this.#session?.update();
   }
@@ -390,21 +391,58 @@ export class Player {
   seek(index: number, offset = 0) {
     this.#ended = false;
     this.index = Math.max(0, Math.min(index, this.parts.length - 1));
-    this.#pending = offset;
     this.events.move(this.index, false);
-    this.#applySeek();
     if (!this.playing) this.events.state("");
+    if (!this.#session) return;
+
+    const time = this.#clips[this.index].start + offset;
+    const position = time ? time + priming : 0;
+    if (this.#pending || !this.audio.readyState || (!this.playing && !this.audio.played.length)) {
+      // A paused seek before first playback can appear to succeed on iOS
+      // even though the decoder subsequently starts at zero.
+      this.#queueStart(position);
+    } else {
+      this.audio.currentTime = position;
+      this.#session.update();
+    }
   }
 
-  #applySeek() {
-    const clip = this.#clips[this.index];
-    if (this.#pending == null || !clip || !this.audio.readyState) return;
-    const time = clip.start + this.#pending;
-    const position = time ? time + priming : 0;
-    this.#pending = null;
-    this.audio.currentTime = position;
-    this.audio.playbackRate = this.rate;
-    this.#session?.update();
+  #queueStart(position: number) {
+    this.#pending = { position, attempts: 0, retryAt: 0 };
+    if (this.playing) this.audio.muted = true;
+  }
+
+  #checkStart() {
+    const seek = this.#pending;
+    const audio = this.audio;
+    if (!seek || !this.playing || audio.paused) return;
+    const now = performance.now();
+    const time = audio.currentTime;
+    // While seeking, WebKit's currentTime can simply echo the assignment.
+    // Require progress beyond timestamp rounding, even if seeked never fires.
+    const progress = time - seek.position;
+    if (seek.attempts && progress >= 0.002 && progress < 1.5 * this.rate) {
+      this.#pending = null;
+      audio.muted = false;
+      return;
+    }
+    // Wait for a running decoder, not just metadata or a resolved play().
+    if (!seek.attempts && (!audio.readyState || !time)) {
+      if (!seek.retryAt) seek.retryAt = now + 3000;
+      if (now < seek.retryAt) return;
+    } else if (seek.attempts < 2) {
+      if (seek.attempts && now < seek.retryAt) return;
+      // Retry one MP3 frame earlier: a seek to the exact time WebKit is
+      // already reporting can be discarded as a no-op.
+      const preroll = seek.attempts ? 576 / 24000 : 0;
+      seek.attempts++;
+      seek.retryAt = now + 750;
+      audio.currentTime = Math.max(0, seek.position - preroll);
+      return;
+    }
+    if (now < seek.retryAt) return;
+    this.pause();
+    this.events.state("Couldn’t seek to this passage. Try pressing play again.");
   }
 
   #releaseSource() {
@@ -413,6 +451,7 @@ export class Player {
     if (this.audio.src) {
       URL.revokeObjectURL(this.audio.src);
       this.audio.pause();
+      this.audio.muted = false;
       this.audio.removeAttribute("src");
       this.audio.load();
     }
