@@ -8,7 +8,29 @@ use std::{process::ExitCode, time::Duration};
 use tokio::{sync::Semaphore, time::timeout};
 
 fn main() -> ExitCode {
+    reader().run()
+}
+
+fn reader() -> laravel::foundation::ApplicationBuilder {
     Application::configure()
+        .with_config(|config, _| {
+            // HTTP client and TLS diagnostics can disclose upstream hosts and URLs.
+            // Keep application and framework logs, not transport-level traces.
+            for channel in &mut config.logging.channels {
+                let level = channel.level.as_ref().unwrap_or(&config.logging.level);
+                // Use the configured base level, never a dependency-specific override.
+                let level = level
+                    .as_str()
+                    .rsplit(',')
+                    .find(|directive| !directive.contains('='))
+                    .unwrap_or("error");
+                channel.level = Some(
+                    format!("off,laravel={level},reader={level}")
+                        .parse()
+                        .expect("valid application log filter"),
+                );
+            }
+        })
         .with_routing(|routing, _| {
             // No sessions, cookies or cross-origin API middleware. Laravel serves
             // the rest of the reader directly from public/.
@@ -31,7 +53,6 @@ fn main() -> ExitCode {
             }
             middleware.append(reader_headers);
         })
-        .run()
 }
 
 #[middleware]
@@ -149,7 +170,7 @@ async fn stream_article(
         .chain(upstream.bytes_stream())
         .map(move |chunk| {
             let _keep_slot = &slot;
-            let bytes = chunk.map_err(std::io::Error::other)?;
+            let bytes = chunk.map_err(|_| std::io::Error::other("Upstream read failed"))?;
             remaining = remaining
                 .checked_sub(bytes.len())
                 .ok_or_else(|| std::io::Error::other("Response exceeds size limit"))?;
@@ -173,6 +194,26 @@ mod tests {
     use super::*;
     use axum::http;
     use futures_util::stream;
+
+    #[test]
+    fn verbose_logging_stays_scoped_to_the_reader_and_framework() {
+        let app = reader()
+            .replace_env(laravel::config::Env::from_iter([
+                ("RUST_LOG", "trace"),
+                ("LOG_CHANNEL", "stderr,stdout"),
+                ("LOG_STDOUT_LEVEL", "warn,reqwest::connect=trace"),
+            ]))
+            .create();
+        let channels = &app.config().logging.channels;
+        assert_eq!(
+            channels[0].level.as_ref().unwrap().as_str(),
+            "off,laravel=trace,reader=trace"
+        );
+        assert_eq!(
+            channels[1].level.as_ref().unwrap().as_str(),
+            "off,laravel=warn,reader=warn"
+        );
+    }
 
     #[tokio::test]
     async fn pdf_prefix_streams_before_eof_and_holds_slot_until_drop() {

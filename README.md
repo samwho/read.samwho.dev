@@ -12,7 +12,9 @@ Local files stay on your device. They skip the article and icon requests and use
 4. For system playback artwork, the reader tries same-origin Apple touch icons, favicons and finally `/favicon.ico`. It uses the same route as the article (browser only or the guarded relay), limits each image to 512 KiB and converts it to a square PNG locally. No third-party icon service is used. If no icon works, or for pasted text, the reader uses its own icon.
 5. Login walls, JavaScript-only pages and bot challenges may still fail. Pasted text never leaves the browser.
 
-The fallback accepts JSON from the reader's origin, checks HTTP(S) DNS names on default ports only, and rejects credentials, IP literals and non-public DNS results. The connector checks the actual addresses used to connect. Redirects are revalidated, up to four hops. Limits: 100 MiB per document, 100,000 extracted characters, 15 s for upstream headers and 30 s read timeout, three concurrent requests and 12 requests/minute per client IP per process. The app doesn't store links or article text. In-memory rate limits reset on restart and are not shared across replicas.
+The fallback accepts JSON from the reader's origin, checks HTTP(S) DNS names on default ports only, and rejects credentials, IP literals and non-public DNS results. The connector checks the actual addresses used to connect. Redirects are revalidated, up to four hops. Limits: 100 MiB per document, 100,000 extracted characters, 15 s for upstream headers and 30 s read timeout, three concurrent requests and 12 requests/minute per client IP per process. In-memory rate limits reset on restart and are not shared across replicas.
+
+Application and framework logs stay enabled. The reader excludes transport diagnostics that can expose upstream hosts and URLs. Laravel Cloud generates [access logs](https://laravel.com/cloud/docs/logs) separately, including the request path, time, IP address, country, user agent, status, duration and response size. For a relayed URL, the logged path is `/article`. The submitted URL is in the POST body, not the path. The reader doesn't log submitted URLs or article content.
 
 ## Sharing links and text
 
