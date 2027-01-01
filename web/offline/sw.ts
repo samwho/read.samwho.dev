@@ -15,7 +15,7 @@ async function precache(cache: Cache, files: Shell["files"]) {
   await Promise.all(
     files.map(async ([path, , hash]) => {
       const versioned = `${url(path)}?v=${hash}`;
-      // Reuse verified bytes, especially the multi-megabyte extractor WASM.
+      // Reuse verified bytes from previous versions of the reader.
       const saved = await caches.match(url(path));
       if (saved?.url === versioned) return cache.put(url(path), saved);
       const response = await fetch(versioned, { cache: "no-store" });
@@ -43,9 +43,6 @@ self.addEventListener("install", (event) => {
     (async () => {
       const cache = await caches.open(cacheName);
       await precache(cache, self.shell.files);
-      // A compiler change alone can change the small speech runtime. Stage it
-      // before taking control so an open tab can still start a speech worker.
-      // Never fetch the large speech or PDF models during a shell update.
       if (self.registration.active) {
         const current = await inventory(cache);
         // If a *model* actually changes, don't delete a pack that another
@@ -58,13 +55,17 @@ self.addEventListener("install", (event) => {
             if (key && key !== current[name].key && (await caches.has(`read-pack-${key}`))) return;
           }
         }
-        const { runtime } = current;
-        const runtimeCache = await caches.open(packCache(runtime));
-        const saved = new Set((await runtimeCache.keys()).map((request) => request.url));
-        await precache(
-          runtimeCache,
-          runtime.files.filter(([path]) => !saved.has(url(path))),
-        );
+        // Stage updated runtime files for existing readers only. Don't fetch
+        // the extractor on behalf of a visitor who hasn't chosen Download.
+        const { runtime, phonon } = current;
+        if (await caches.has(packCache(phonon))) {
+          const runtimeCache = await caches.open(packCache(runtime));
+          const saved = new Set((await runtimeCache.keys()).map((request) => request.url));
+          await precache(
+            runtimeCache,
+            runtime.files.filter(([path]) => !saved.has(url(path))),
+          );
+        }
       }
       await self.skipWaiting();
     })(),

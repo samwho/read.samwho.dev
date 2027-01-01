@@ -35,27 +35,53 @@
           <img src="./keyboard.svg" alt="" width="750" height="700" />
         </a>
         <div class="download-slot">
-          <div id="opening" hidden>
-            <span role="status">Opening the reader…</span> <a href="./" hidden>Reload</a>
-          </div>
-          <div id="setup" hidden>
-            <div class="row">
-              <progress class="spinner" aria-labelledby="status"></progress>
-              <span id="status" role="status"></span>
-              <span id="percent"></span>
-              <s-button id="retry" type="button" hidden>Retry</s-button>
-            </div>
-            <div id="setup-error"></div>
-            <s-progress id="progress" label="Offline model download" hidden></s-progress>
-            <div class="row" id="details">
-              <span id="amount"></span>
-              <span id="estimate"></span>
-            </div>
-          </div>
           <p id="intro">
             Local text-to-speech. If your browser can't fetch a URL, my server tries instead.
             I don't track what you read. Enjoy.
           </p>
+          <div id="opening" hidden>
+            <span role="status">Opening the reader…</span> <a href="./" hidden>Reload</a>
+          </div>
+          <div class="download-panel">
+            <div id="download-prompt" hidden>
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 11v5m0-9v.25" />
+              </svg>
+              <p id="download-message" tabindex="-1">
+                <span id="speech-description">
+                  To read text aloud, this site needs to download
+                  <a href="https://huggingface.co/blixt/phonon-40m-webgpu" target="_blank" rel="noopener noreferrer">Phonon 40M Multilingual</a>
+                  and <a href="https://huggingface.co/gradium/phonon-voices" target="_blank" rel="noopener noreferrer">Phonon Voices</a>
+                  from Hugging Face.
+                </span>
+                <span id="pdf-description" hidden>
+                  To read PDFs, this site needs to download
+                  <a href="https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_onnx" target="_blank" rel="noopener noreferrer">PP-DocLayoutV3</a>
+                  from Hugging Face.
+                </span>
+              </p>
+              <div class="download-actions">
+                <s-button id="download" type="button" variant="info">Download</s-button>
+                <s-button id="cancel-download" type="button" appearance="ghost" hidden>Cancel</s-button>
+              </div>
+            </div>
+            <div id="setup" hidden>
+              <div class="row" id="stage">
+                <progress class="spinner" aria-labelledby="status"></progress>
+                <span id="status" role="status"></span>
+                <span id="elapsed"></span>
+                <s-button id="retry" type="button" hidden>Retry</s-button>
+                <s-button id="cancel-retry" type="button" appearance="ghost" hidden>Cancel</s-button>
+              </div>
+              <div id="setup-error"></div>
+              <s-progress id="progress" label="Offline model download" hidden></s-progress>
+              <div class="row" id="details">
+                <span id="amount"></span>
+                <span id="estimate"></span>
+              </div>
+            </div>
+          </div>
         </div>
         <noscript>Enable JavaScript to run the speech model in this browser.</noscript>
         <form id="input" autocomplete="off" aria-label="Read aloud" novalidate>

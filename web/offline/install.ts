@@ -1,45 +1,63 @@
-import type { Report } from "../types.ts";
 import { ReloadRequired, packCache, type Inventory, type Pack } from "./packs.ts";
 import { fetchFile, fetchParts, response, type Part } from "./download.ts";
 import { attempt, SetupError } from "./errors.ts";
 
-type DownloadProgress = (label: string, bytes: number, total: number, phase?: string) => void;
+type DownloadProgress = (label: string, bytes: number, total: number) => void;
 
 type Job =
-  { file: Part } | { cache: Cache; key: string; size: number; stage: string; parts: Part[] };
+  | { file: Part }
+  | { openCache: () => Promise<Cache>; key: string; size: number; stage: string; parts: Part[] };
 
 const url = (path: string) => new URL(path, import.meta.url).href;
 
-// Count cached files before measuring transfer speed. A resumed download
-// should neither count a cache hit as a burst nor include it in the ETA.
+// Inspect existing caches without creating empty ones while waiting for consent.
 async function inspect(name: string, label: string, target: string) {
   const message = `Couldn’t check saved files for the ${label}. Retry, then refresh if it happens again.`;
-  const cache = await attempt(message, `caches.open · ${target}`, () => caches.open(name));
-  const requests = await attempt(message, `Cache.keys · ${target}`, () => cache.keys());
-  return { cache, keys: new Set(requests.map((request) => request.url)) };
+  let cache: Promise<Cache> | undefined;
+  const openCache = () =>
+    (cache ??= attempt(message, `caches.open · ${target}`, () => caches.open(name)));
+  const exists = await attempt(message, `caches.has · ${target}`, () => caches.has(name));
+  if (!exists) return { openCache, keys: new Set<string>() };
+  const saved = await openCache();
+  const requests = await attempt(message, `Cache.keys · ${target}`, () => saved.keys());
+  return { openCache, keys: new Set(requests.map((request) => request.url)) };
 }
 
 async function missing(pack: Pack, label: string) {
   const target = pack.files[0]?.[0].split("/").slice(0, -1).join("/") || label;
-  const { cache, keys } = await inspect(packCache(pack), label, target);
-  return { cache, files: pack.files.filter(([path]) => !keys.has(url(path))) };
+  const { openCache, keys } = await inspect(packCache(pack), label, target);
+  return { openCache, files: pack.files.filter(([path]) => !keys.has(url(path))) };
 }
 
-export async function installSpeech(packs: Inventory, progress: DownloadProgress, report: Report) {
-  report("Checking saved speech model…");
-  await install([packs.runtime, packs.phonon], "speech model", progress);
+export interface Installation {
+  kind: "speech" | "pdf";
+  bytes: number;
+  start(progress: DownloadProgress): Promise<void>;
 }
 
-export async function installPdf(pack: Pack, progress: DownloadProgress, report: Report) {
-  report("Checking saved PDF tools…");
-  await install([pack], "PDF tools", progress);
+export function planSpeech(packs: Inventory) {
+  return prepare([packs.runtime, packs.phonon], "speech");
 }
 
-// Serialize competing tabs, not the connections within one transfer. Recheck
-// inside the lock: another tab may have just finished the entire installation.
-function install(packs: Pack[], label: string, progress: DownloadProgress) {
-  const run = () => download(packs, label, progress);
-  return navigator.locks ? navigator.locks.request("reader:" + label, run) : run();
+export function planPdf(pack: Pack) {
+  return prepare([pack], "pdf");
+}
+
+// Never hold the install lock while waiting for a click. Check again under
+// the lock when starting, since another tab might have finished in between.
+async function prepare(packs: Pack[], kind: Installation["kind"]): Promise<Installation | null> {
+  const label = kind === "pdf" ? "PDF tools" : "speech model";
+  const { total, received } = await plan(packs, label);
+  if (!total) return null;
+  return {
+    kind,
+    // Zero bytes means all checkpoints are saved but still need assembling.
+    bytes: total - received,
+    start(progress) {
+      const run = () => download(packs, label, progress);
+      return navigator.locks ? navigator.locks.request("reader:" + label, run) : run();
+    },
+  };
 }
 
 // Plan the entire installation first so progress includes any saved checkpoints.
@@ -49,7 +67,7 @@ async function plan(packs: Pack[], label: string) {
   let total = 0,
     received = 0;
   for (const pack of packs) {
-    const { cache, files } = await missing(pack, label);
+    const { openCache, files } = await missing(pack, label);
     for (const [path, size, hash] of files) {
       const key = url(path);
       const asset = path.split("/").at(-1)!;
@@ -67,7 +85,7 @@ async function plan(packs: Pack[], label: string) {
             length: size,
             checkpoint: key,
             digest: hash,
-            cache,
+            openCache,
           },
         });
         continue;
@@ -82,13 +100,13 @@ async function plan(packs: Pack[], label: string) {
           length: size,
           digest: hash,
           range: { start: 0, end: size - 1, size },
-          cache,
+          openCache,
         });
         total += size;
         continue;
       }
       const stage = "read-parts-" + pack.key + "-" + hash;
-      const { cache: partial, keys: saved } = await inspect(stage, label, `parts of ${asset}`);
+      const { openCache: partial, keys: saved } = await inspect(stage, label, `parts of ${asset}`);
       let start = 0;
       const parts = chunks.map(([length, digest], index) => {
         const path = remote || url(`vendor/chunks/${hash}/${index}.bin?install=${pack.key}`);
@@ -107,10 +125,10 @@ async function plan(packs: Pack[], label: string) {
           length,
           digest,
           range,
-          cache: partial,
+          openCache: partial,
         };
       });
-      jobs.push({ cache, key, size, stage, parts });
+      jobs.push({ openCache, key, size, stage, parts });
     }
   }
   // When resuming a split file, keep the same scale as a clean install,
@@ -133,25 +151,24 @@ async function download(packs: Pack[], label: string, progress: DownloadProgress
   const { singles, jobs, total, received: saved } = await plan(packs, label);
   if (!jobs.length && !singles.length) return;
   let received = saved;
-  const report = (phase?: string) => progress(label, received, total, phase);
+  progress(label, received, total);
   const advance = (bytes: number) => {
     received += bytes;
-    report();
+    progress(label, received, total);
   };
-  report();
   if (singles.length) await fetchParts(singles, advance, label);
   for (const job of jobs) {
     if ("file" in job) {
-      await fetchFile(job.file, advance, label, { report });
+      await fetchFile(job.file, advance, label);
       continue;
     }
-    const { cache, key, size, parts, stage } = job;
+    const { openCache, key, size, parts, stage } = job;
     await fetchParts(parts, advance, label);
-    report("Saving");
     // Assemble in order without allocating another model-sized buffer.
     const asset = key.split("/").at(-1)!;
     const body = assemble(parts, size, label);
     const type = key.endsWith(".wasm") ? "application/wasm" : "application/octet-stream";
+    const cache = await openCache();
     await attempt(
       `Couldn’t save the assembled ${label}. Retry to resume.`,
       `Cache.put · assembled ${asset}`,
@@ -163,7 +180,6 @@ async function download(packs: Pack[], label: string, progress: DownloadProgress
       () => caches.delete(stage),
     );
   }
-  report("Checking");
   for (const pack of packs) {
     const { files } = await missing(pack, label);
     if (files.length)
@@ -185,7 +201,8 @@ function assemble(parts: Part[], size: number, label: string) {
         controller.close();
         return;
       }
-      const { checkpoint, range, cache, asset } = parts[index++];
+      const { checkpoint, range, openCache, asset } = parts[index++];
+      const cache = await openCache();
       const message = `Couldn’t assemble the ${label}. Retry to resume.`;
       const saved = await attempt(message, `Cache.match · ${asset}`, async () => {
         const result = await cache.match(checkpoint);

@@ -1,9 +1,9 @@
 import "../components/index.ts";
 import { importArticle } from "./article/import.ts";
 import { sharedInput } from "./article/validate.ts";
-import { loading } from "./loading.ts";
-import { startOffline, watchUpdates } from "./offline/client.ts";
-import { installPdf, installSpeech } from "./offline/install.ts";
+import { DownloadCancelled, loading } from "./loading.ts";
+import { resetOffline, startOffline, watchUpdates } from "./offline/client.ts";
+import { planPdf, planSpeech } from "./offline/install.ts";
 import * as reader from "./reader.ts";
 import { split } from "./speech/passages.ts";
 import { defaultVoice, groups } from "./speech/voices.ts";
@@ -25,6 +25,31 @@ let inventory: Inventory;
 let pendingShare: ReturnType<typeof sharedInput> | null = null;
 let selectedVoice = defaultVoice;
 
+function resetRequested() {
+  const address = new URL(location.href);
+  if (address.searchParams.get("reset") !== "1") return false;
+  // Consume the flag even on Cancel. Following a link alone must never delete downloads.
+  address.searchParams.delete("reset");
+  history.replaceState(history.state, "", address);
+  return (
+    window === window.top &&
+    window.confirm(
+      "Delete this reader’s offline files, including speech models, PDF tools and partial downloads? You’ll need a connection to set up the reader again.",
+    )
+  );
+}
+
+async function reset() {
+  const task = loading();
+  task.report("Removing offline files…");
+  try {
+    await resetOffline();
+    location.reload();
+  } catch (error) {
+    task.finish(error, reset);
+  }
+}
+
 async function prepare() {
   const task = loading();
   try {
@@ -39,15 +64,20 @@ async function prepare() {
       }),
     );
     voice.value = selectedVoice;
-    await installSpeech(packs, task.download, task.report);
+    task.report("Checking saved speech model…");
+    await task.install(await planSpeech(packs));
     task.finish();
-    for (const field of [url, file, source, voice, submit]) field.removeAttribute("disabled");
-    if (pendingShare && url.value === pendingShare.url && source.value === pendingShare.text)
-      form.requestSubmit();
-    pendingShare = null;
+    enableForm();
   } catch (error) {
     task.finish(error, prepare);
   }
+}
+
+function enableForm() {
+  for (const field of [url, file, source, voice, submit]) field.removeAttribute("disabled");
+  if (pendingShare && url.value === pendingShare.url && source.value === pendingShare.text)
+    form.requestSubmit();
+  pendingShare = null;
 }
 
 voice.onchange = () => {
@@ -134,9 +164,17 @@ form.onsubmit = async (event) => {
   let installError: unknown;
   async function preparePdf() {
     try {
-      await installPdf(inventory.pdf, task.download, task.report);
+      task.report("Checking saved PDF tools…");
+      const plan = await planPdf(inventory.pdf);
+      if (!plan) return;
+      // The banner owns progress while the import waits for the user.
+      submit.disabled = true;
+      submit.loading = false;
+      await task.install(plan);
+      submit.disabled = false;
+      submit.loading = true;
     } catch (error) {
-      installError = error;
+      if (!(error instanceof DownloadCancelled)) installError = error;
       throw error;
     }
   }
@@ -154,6 +192,12 @@ form.onsubmit = async (event) => {
     $("toolbar").append(voice);
     reader.openArticle(article, parts, selectedVoice);
   } catch (error) {
+    if (error instanceof DownloadCancelled) {
+      submit.disabled = false;
+      await submit.updateComplete;
+      submit.focus();
+      return;
+    }
     if (installError) return;
     $("error").textContent = error instanceof Error ? error.message : String(error);
     file.disabled = false;
@@ -162,7 +206,7 @@ form.onsubmit = async (event) => {
     field.focus();
   } finally {
     task.finish(installError, () => form.requestSubmit());
-    submit.loading = false;
+    submit.disabled = submit.loading = false;
     voice.disabled = file.disabled = clearFile.disabled = false;
     source.readOnly = url.readOnly = false;
   }
@@ -191,4 +235,5 @@ function receiveShare() {
 
 window.addEventListener("hashchange", receiveShare);
 receiveShare();
-prepare();
+if (resetRequested()) reset();
+else prepare();

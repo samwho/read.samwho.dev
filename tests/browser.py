@@ -65,10 +65,12 @@ def check(browser, profile):
 
         ctx.on("request", record)
         # Record even a transient reveal on a cached reload.
-        page.add_init_script("""window.sawSetup = window.sawDownload = false;
+        page.add_init_script("""window.sawSetup = window.sawDownload = window.sawPrompt = false;
             new MutationObserver(records => {
                 if (records.some(r => r.target.id === 'setup' && !r.target.hidden))
                     window.sawSetup = true;
+                if (records.some(r => r.target.id === 'download-prompt' && !r.target.hidden))
+                    window.sawPrompt = true;
                 if (records.some(r => r.target.id === 'progress' && !r.target.hidden))
                     window.sawDownload = true;
             }).observe(document, {subtree:true, attributeFilter:['hidden']});
@@ -116,6 +118,7 @@ def check(browser, profile):
                 const gate = new Promise(resolve => window.resumeDownload = resolve);
                 window.fetch = async (...args) => {
                     if (String(args[0]).includes('?install=') || String(args[0]).startsWith('https://huggingface.co/')) {
+                        window.requestedInstall = true;
                         await gate;
                         if (window.holdModel && String(args[0]).includes(window.holdModel)) {
                             if (++window.modelRequests > 4) {
@@ -145,10 +148,11 @@ def check(browser, profile):
             timeout=300000,
         )
         assert page.is_hidden("#setup"), page.inner_text("#status")
+        assert page.is_hidden("#download-prompt")
         assert not page.text_content("#status")
         assert all(page.is_enabled(selector) for selector in fields)
         if cached:
-            assert not page.evaluate("window.sawSetup")
+            assert not page.evaluate("window.sawSetup || window.sawPrompt")
         assert page.input_value("#voice select") == "Reuben"
         picker = page.locator("#voice select")
         assert picker.locator("option").count() == 107
@@ -183,6 +187,23 @@ def check(browser, profile):
             < 2
         )
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    def check_disclosure(page, *, pdf=False):
+        message = page.locator("#download-message")
+        assert "Hugging Face" in message.inner_text() and "https://" not in message.inner_text()
+        expected = (
+            {"PP-DocLayoutV3": "PaddlePaddle/PP-DocLayoutV3_onnx"}
+            if pdf else {
+                "Phonon 40M Multilingual": "blixt/phonon-40m-webgpu",
+                "Phonon Voices": "gradium/phonon-voices",
+            }
+        )
+        links = message.get_by_role("link")
+        assert links.count() == len(expected)
+        for name, repo in expected.items():
+            link = message.get_by_role("link", name=name, exact=True)
+            assert link.get_attribute("href") == "https://huggingface.co/" + repo
+            assert link.get_attribute("target") == "_blank"
 
     def choose(page, name):
         page.select_option("#voice select", name)
@@ -237,7 +258,29 @@ def check(browser, profile):
                 for path in ("", "sw.js", "vendor/packs.json"):
                     response = ctx.request.get(base + path)
                     assert response.ok, (response.url, response.status)
+        page.locator("#download").wait_for(timeout=15000)
+        assert page.is_visible("#intro")
+        assert page.is_visible("#input")
+        assert page.evaluate("""() =>
+            getComputedStyle(document.querySelector('#intro')).fontSize ===
+            getComputedStyle(document.querySelector('#download-prompt p')).fontSize
+        """)
+        assert not any("/vendor/extractor/" in url for _, url in visits)
+        assert all(page.is_disabled(selector) for selector in fields)
+        assert page.is_hidden("#setup")
+        assert not page.evaluate("!!window.requestedInstall")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert not any("?install=" in url for _, url in visits) and not ranges
+        check_disclosure(page)
+        prompt = page.inner_text("#download")
+        assert "PDF" not in page.inner_text("#download-prompt")
+        assert page.is_hidden("#cancel-download")
+        page.locator("#download button").press("Enter")
         page.locator("#progress").wait_for()
+        assert page.is_visible("#intro")
+        check_disclosure(page)
+        assert page.is_visible("#download-message") and page.is_hidden("#download")
+        assert page.is_visible(".download-panel #progress")
         assert page.evaluate("window.sawSetup")
         assert all(page.is_disabled(selector) for selector in fields)
         before = [page.locator(selector).bounding_box() for selector in fields]
@@ -246,13 +289,18 @@ def check(browser, profile):
         assert logo["y"] + logo["height"] <= bar["y"] < before[0]["y"]
         page.evaluate("document.querySelector('#input').requestSubmit()")
         assert not page.text_content("#error")
-        assert page.inner_text("#status") == "Downloading speech model"
+        assert page.is_hidden("#stage")
+        assert page.get_by_role("progressbar", name="speech model download").count() == 1
+        assert "MB" in page.inner_text("#amount")
+        assert "%" not in page.inner_text("#setup")
         page.wait_for_function(
             "document.querySelector('#estimate').textContent.includes('No data')"
         )
         assert not page.is_visible("#setup .spinner")
         # Stop after four checkpoints, with four other requests in flight.
         initial = page.locator("#progress").evaluate("el => el.max")
+        assert prompt == f"Download ({initial / 1e6:.1f} MB)"
+        print("Speech model download waits for consent with the intro and disabled form visible.")
         model, saved = page.evaluate("""async () => {
             const {packs:{phonon}} = await (await fetch('./vendor/packs.json')).json();
             const hash = phonon.files.find(([path])=>path.endsWith('.int8.bin'))[2];
@@ -269,6 +317,10 @@ def check(browser, profile):
         ranges.clear()
         ctx.close()
         ctx, page = launch(False)
+        page.locator("#download").wait_for(timeout=15000)
+        assert page.inner_text("#download") == f"Download ({(initial - saved) / 1e6:.1f} MB)"
+        assert not page.evaluate("!!window.requestedInstall")
+        page.click("#download")
         page.wait_for_function("document.querySelector('#progress').value > 0")
         assert page.locator("#progress").evaluate("el => el.value") == saved
         assert page.locator("#progress").evaluate("el => el.max") == initial
@@ -284,12 +336,12 @@ def check(browser, profile):
         print(
             "Interrupted Phonon download resumes after browser restart without refetching saved parts."
         )
-        assert before == [page.locator(selector).bounding_box() for selector in fields]
-
+        ready = [page.locator(selector).bounding_box() for selector in fields]
         page.reload()
         page.evaluate("window.resumeDownload()")
         wait_ready(page, cached=True)
-        print("Locked form, stable layout and no progress flash on cached reload OK.")
+        assert ready == [page.locator(selector).bounding_box() for selector in fields]
+        print("Locked form, stable layout and no download prompt or progress on cached reload OK.")
         check_storage(page)
 
         # A hard refresh bypasses even an installed worker. Hold its reply so
@@ -329,6 +381,7 @@ def check(browser, profile):
             return size;
         }""")
         page.reload()
+        page.click("#download")
         page.locator("#progress").wait_for()
         assert page.locator("#progress").evaluate("el => el.max") == missing
         page.evaluate("window.failNextFile = true; window.resumeDownload()")
@@ -398,7 +451,7 @@ def check(browser, profile):
         assert page.url == URL
         check_storage(page)
         assert not any(method == "POST" for method, _ in visits)
-        print("Automatic pack download and browser-side HTML extraction OK.")
+        print("Browser-side HTML extraction OK.")
 
         assert not any("/vendor/pdf/" in path for _, path in visits)
         pdf_page = ctx.new_page()
@@ -408,6 +461,20 @@ def check(browser, profile):
             starting to appear in the darkness.</p>""")
         pdf = pdf_page.pdf()
         pdf_page.close()
+        # A local PDF can be declined without losing the file or locking the form.
+        page.set_input_files(
+            "#file", {"name": "walk.pdf", "mimeType": "application/pdf", "buffer": pdf}
+        )
+        page.click("#submit")
+        page.locator("#cancel-download").wait_for(timeout=5000)
+        assert "PDF" in page.inner_text("#download-message")
+        assert page.is_hidden("#setup")
+        assert page.evaluate("document.activeElement.id === 'download-message'")
+        page.click("#cancel-download")
+        page.wait_for_function("!document.querySelector('#submit').disabled")
+        assert page.input_value("#file").endswith("walk.pdf")
+        assert page.is_enabled("#file") and not page.text_content("#error")
+        page.click("#clear-file")
         pdf_url = "https://example.org/document"
         page.route(
             pdf_url,
@@ -441,13 +508,28 @@ def check(browser, profile):
         }""")
         page.fill("#url", pdf_url)
         page.click("#submit")
+        page.locator("#cancel-download").wait_for(timeout=5000)
+        assert "PDF" in page.inner_text("#download-message")
+        assert page.is_hidden("#setup") and page.is_hidden("#reader")
+        assert page.evaluate("!pdfRanges.length && document.documentElement.scrollWidth <= innerWidth")
+        assert not any("/vendor/pdf/" in path for _, path in visits)
+        check_disclosure(page, pdf=True)
+        pdf_size = page.inner_text("#download")
+        page.locator("#download button").press("Enter")
         page.locator("#progress").wait_for()
+        assert page.is_visible("#download-message") and page.is_hidden("#download")
+        check_disclosure(page, pdf=True)
+        assert page.is_visible(".download-panel #progress")
         total = page.locator("#progress").evaluate("el => el.max")
-        assert "PDF tools" in page.inner_text("#status")
+        assert pdf_size == f"Download ({total / 1e6:.1f} MB)"
+        assert page.is_hidden("#stage")
+        assert page.get_by_role("progressbar", name="PDF tools download").count() == 1
+        assert "%" not in page.inner_text("#setup")
         page.wait_for_function("window.blockedPdf === 4", timeout=90000)
         page.evaluate("window.interruptPdf()")
         page.locator("#retry").wait_for()
         assert page.is_hidden("#progress")
+        assert page.is_visible("#download-message") and page.is_hidden("#download")
         page.evaluate("window.retryPdf = true")
         page.click("#retry")
         page.locator("#progress").wait_for()
@@ -456,6 +538,7 @@ def check(browser, profile):
         assert "MB" in page.inner_text("#amount")
         page.evaluate("window.resumePdf()")
         page.locator("#reader:visible, #error:visible").wait_for(timeout=90000)
+        assert visits.count(("GET", pdf_url)) == 1, "PDF was fetched again on resume"
         assert page.evaluate("new Set(pdfRanges).size === pdfRanges.length")
         assert page.is_hidden("#progress")
         assert page.is_visible("#reader"), page.inner_text("#error")

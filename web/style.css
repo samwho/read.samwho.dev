@@ -87,25 +87,74 @@ form,
   max-width: 36rem;
   margin-inline: auto;
 }
-/* Keep the URL field in the same place before, during and after setup. */
-.download-slot {
-  display: grid;
-  align-items: center;
-  min-block-size: 5rem;
-}
-.download-slot > * {
-  grid-area: 1 / 1;
+#intro,
+#download-prompt {
+  font-size: var(--font-size-small);
 }
 #intro {
   max-width: 60ch;
   margin: 0.5rem auto 1.5rem;
   color: var(--secondary);
-  font-size: var(--font-size-small);
   text-wrap: balance;
 }
-#opening:not([hidden]) ~ #intro,
-#setup:not([hidden]) ~ #intro {
-  visibility: hidden;
+#opening,
+.download-panel:has(> :not([hidden])) {
+  margin-block-end: 1.5rem;
+}
+/* Other tasks share the status line, but only installs get the info banner. */
+.download-panel:has(#download-prompt:not([hidden])) {
+  --info: var(--color-status-info-background-solid);
+  padding: var(--space-4);
+  text-align: start;
+  background: color-mix(in oklab, var(--info) 10%, var(--paper));
+  border: 1px solid color-mix(in oklab, var(--info) 32%, var(--paper));
+  border-radius: var(--radius-control);
+}
+#download-prompt {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+#download-prompt:not([hidden]) + #setup {
+  margin-block-start: var(--space-3);
+}
+.download-panel:has(#setup:not([hidden])) .download-actions {
+  display: none;
+}
+#download-prompt svg {
+  flex: none;
+  align-self: flex-start;
+  color: var(--info);
+}
+#download-prompt p {
+  margin: 0;
+  text-wrap: pretty;
+}
+#download-message a {
+  color: var(--info);
+  text-underline-offset: 0.15em;
+}
+.download-actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+@media (max-width: 36rem) {
+  #download-prompt {
+    flex-wrap: wrap;
+  }
+  #download-message {
+    flex: 1 1 70%;
+  }
+  .download-actions {
+    width: 100%;
+  }
+  #download {
+    flex: 1;
+    min-width: fit-content;
+  }
 }
 form:has(:not(:defined)) {
   visibility: hidden;
@@ -312,8 +361,9 @@ svg {
   color: var(--ink);
   flex: 1;
 }
-#percent:empty,
-#setup:has(#retry:not([hidden]), #progress:not([hidden])) .spinner {
+#elapsed:empty,
+#setup:has(#progress:not([hidden])) #stage,
+#setup:has(#retry:not([hidden])) .spinner {
   display: none;
 }
 #setup:has(#retry:not([hidden])) {
@@ -354,7 +404,7 @@ svg {
   }
 }
 #progress {
-  margin-block: 0.5rem;
+  margin-block-end: 0.5rem;
 }
 @media (prefers-reduced-motion: no-preference) {
   .spinner {

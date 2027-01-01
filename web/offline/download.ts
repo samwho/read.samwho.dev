@@ -13,7 +13,7 @@ export interface Part {
   counted?: number;
   checkpoint: string;
   digest: string;
-  cache: Cache;
+  openCache: () => Promise<Cache>;
 }
 
 type Advance = (bytes: number) => void;
@@ -35,18 +35,9 @@ export async function fetchFile(
   file: Part,
   advance: Advance,
   label: string,
-  {
-    report,
-    signal,
-    fallback,
-  }: {
-    report?: (phase: string) => void;
-    signal?: AbortSignal;
-    fallback?: Part[];
-  },
+  { signal, fallback }: { signal?: AbortSignal; fallback?: Part[] } = {},
 ) {
   for await (const { target, data, type } of transfer(file, advance, label, signal, fallback)) {
-    report?.("Verifying");
     const hash = await attempt(
       `Couldn’t verify the ${label}. Retry to resume.`,
       `SHA-256 · ${target.asset}`,
@@ -56,12 +47,12 @@ export async function fetchFile(
       throw new ReloadRequired(`Couldn’t verify ${label}. Reload to get matching files.`, {
         cause: new Error(`SHA-256 mismatch · ${target.asset}`),
       });
-    report?.("Saving");
+    const cache = await target.openCache();
     await attempt(
       `Couldn’t save the ${label}. Retry, then refresh if it happens again.`,
       `Cache.put · ${target.asset}`,
       () =>
-        target.cache.put(
+        cache.put(
           target.checkpoint,
           response(data, target.length, target.useContentType ? type : null),
         ),

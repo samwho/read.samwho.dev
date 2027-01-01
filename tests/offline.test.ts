@@ -3,22 +3,16 @@ import { afterEach, test } from "bun:test";
 import { recordFetch, restoreGlobals, stub } from "./stubs.ts";
 import { createHash } from "node:crypto";
 import { ReloadRequired, type Pack } from "../web/offline/packs.ts";
-import { installPdf } from "../web/offline/install.ts";
+import { planPdf, planSpeech } from "../web/offline/install.ts";
 import { SetupError, setupFailure } from "../web/offline/errors.ts";
 import { DownloadEstimate } from "../web/estimates.ts";
 
 afterEach(restoreGlobals);
 
-test("a CDN that ignores Range streams verified checkpoints and resumes at the first gap", async () => {
-  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
-  const pack: Pack = {
-    key: "test",
-    files: [["model.bin", 8, "model"]],
-    remote: { model: "https://example.org/model.bin" },
-    chunks: { model: ["abc", "def", "gh"].map((s) => [s.length, hash(s)]) },
-  };
+function mockCaches() {
   const stores = new Map<string, Map<string, Response>>();
   stub("caches", {
+    has: (name: string) => stores.has(name),
     open(name: string) {
       const store = stores.get(name) ?? new Map<string, Response>();
       stores.set(name, store);
@@ -30,6 +24,65 @@ test("a CDN that ignores Range streams verified checkpoints and resumes at the f
     },
     delete: (name: string) => stores.delete(name),
   });
+  return stores;
+}
+
+test("speech and PDF downloads independently count missing files and checkpoints", async () => {
+  const stores = mockCaches();
+  const runtime: Pack = {
+    key: "runtime",
+    files: [["extractor.wasm", 50, "wasm"]],
+    remote: {},
+    chunks: { wasm: [[12, "chunk"]] },
+  };
+  const phonon: Pack = {
+    key: "phonon",
+    files: [["speech.bin", 100, "speech"]],
+    remote: {},
+    chunks: {},
+  };
+  const pdf: Pack = {
+    key: "pdf",
+    files: [
+      ["pdf.js", 3, "script"],
+      ["layout.bin", 8, "model"],
+    ],
+    remote: { model: "https://example.org/layout.bin" },
+    chunks: {
+      model: [
+        [5, "first"],
+        [3, "last"],
+      ],
+    },
+  };
+  const speech = () => planSpeech({ runtime, phonon, pdf });
+  assert.equal((await speech())?.bytes, 112);
+  assert.equal((await planPdf(pdf))?.bytes, 11);
+  assert.equal(stores.size, 0);
+  const save = async (cache: string, path: string) => {
+    const store = await caches.open(cache);
+    const url = new URL(path, import.meta.resolve("../web/offline/install.ts"));
+    await store.put(url.href, new Response());
+  };
+  await save("read-pack-pdf", "pdf.js");
+  await save("read-parts-pdf-model", "vendor/chunks/model/0-first");
+  await save("read-pack-phonon", "speech.bin");
+  assert.equal((await speech())?.bytes, 12);
+  assert.equal((await planPdf(pdf))?.bytes, 3);
+  await save("read-pack-runtime", "extractor.wasm");
+  assert.equal(await speech(), null);
+  assert.equal((await planPdf(pdf))?.bytes, 3);
+});
+
+test("a CDN that ignores Range streams verified checkpoints and resumes at the first gap", async () => {
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  const pack: Pack = {
+    key: "test",
+    files: [["model.bin", 8, "model"]],
+    remote: { model: "https://example.org/model.bin" },
+    chunks: { model: ["abc", "def", "gh"].map((s) => [s.length, hash(s)]) },
+  };
+  const stores = mockCaches();
 
   const requests: (string | null)[] = [];
   recordFetch((_, options) => {
@@ -47,7 +100,7 @@ test("a CDN that ignores Range streams verified checkpoints and resumes at the f
   });
   const progress: number[] = [];
   const track = (_: string, bytes: number) => progress.push(bytes);
-  const install = () => installPdf(pack, track, () => {});
+  const install = async () => (await planPdf(pack))!.start(track);
   await assert.rejects(install, ReloadRequired);
   const partial = stores.get("read-parts-test-model")!;
   assert.equal(partial.size, 1);
@@ -70,23 +123,17 @@ test("a cache failure names the operation, not just the current download phase",
     remote: {},
   };
   stub("caches", {
+    has: () => true,
     open: () => {
       throw new TypeError("Internal error");
     },
   });
-  await assert.rejects(
-    installPdf(
-      pack,
-      () => {},
-      () => {},
-    ),
-    (error) => {
-      const { message, details } = setupFailure(error, "Checking saved PDF tools…", 2400);
-      assert.match(message, /PDF tools/);
-      assert.match(details, /caches.open · vendor\/pdf\nTypeError: Internal error\n2s/);
-      return true;
-    },
-  );
+  await assert.rejects(planPdf(pack), (error) => {
+    const { message, details } = setupFailure(error, "Checking saved PDF tools…", 2400);
+    assert.match(message, /PDF tools/);
+    assert.match(details, /caches.open · vendor\/pdf\nTypeError: Internal error\n2s/);
+    return true;
+  });
 });
 
 test("a failed checkpoint keeps quota advice and identifies the part without exposing URLs", async () => {
@@ -105,6 +152,7 @@ test("a failed checkpoint keeps quota advice and identifies the part without exp
   const calls = recordFetch(() => new Response("aa"));
   let writes = 0;
   stub("caches", {
+    has: () => false,
     open: () => ({
       keys: () => [],
       put() {
@@ -114,11 +162,7 @@ test("a failed checkpoint keeps quota advice and identifies the part without exp
     }),
   });
   await assert.rejects(
-    installPdf(
-      pack,
-      () => {},
-      () => {},
-    ),
+    async () => (await planPdf(pack))!.start(() => {}),
     (error) => {
       const { message, details } = setupFailure(error, "Downloading PDF tools", 8000, "1 / 2 MB");
       assert.match(message, /Free some space/);
@@ -134,14 +178,10 @@ test("a failed checkpoint keeps quota advice and identifies the part without exp
 
 test("a failed fetch retains HTTP status and retry advice", async () => {
   const pack: Pack = { key: "test", files: [["runtime.js", 1, "hash"]], chunks: {}, remote: {} };
-  stub("caches", { open: () => ({ keys: () => [] }) });
+  stub("caches", { has: () => false });
   recordFetch(() => new Response(null, { status: 503 }));
   await assert.rejects(
-    installPdf(
-      pack,
-      () => {},
-      () => {},
-    ),
+    async () => (await planPdf(pack))!.start(() => {}),
     (error) => {
       assert.ok(error instanceof SetupError);
       const { message, details } = setupFailure(error, "Downloading PDF tools", 500);
@@ -164,20 +204,20 @@ test("download estimates weight elapsed time, not stream callback frequency", ()
   const estimator = new DownloadEstimate(0);
   const sample = (ms: number) => estimator.sample(ms, ms * 5_000, 100e6);
   assert.equal(sample(400), "Estimating…");
-  assert.equal(sample(1000), "5.0 MB/s · 19s left");
+  assert.equal(sample(1000), "19s left");
   for (const ms of [1100, 1300, 1500, 1700, 1800, 2500, 3200]) sample(ms);
-  assert.equal(sample(7000), "5.0 MB/s · 13s left");
+  assert.equal(sample(7000), "13s left");
   assert.equal(sample(20000), "Finishing…");
 });
 
 test("the ETA reacts faster to slowdowns than bursts, and drops stale estimates during stalls", () => {
   const transfer = new DownloadEstimate(0);
-  assert.match(transfer.sample(10000, 100e6, 400e6), /^10\.0 MB/);
+  assert.equal(transfer.sample(10000, 100e6, 400e6), "30s left");
   // Two seconds at 2 MB/s: the lifetime average would still be 8.7 MB/s.
-  assert.match(transfer.sample(12000, 104e6, 400e6), /^5\.9 MB/);
+  assert.equal(transfer.sample(12000, 104e6, 400e6), "50s left");
   // Two seconds at 20 MB/s: use the more cautious slow estimate.
-  assert.match(transfer.sample(14000, 144e6, 400e6), /^11\.1 MB/);
-  assert.equal(transfer.sample(19000, 144e6, 400e6), "Waiting for data…");
-  assert.equal(transfer.sample(19200, 144e6, 400e6), "Waiting for data…");
-  assert.equal(transfer.sample(20200, 144.5e6, 400e6), "500 kB/s · 8m 30s left");
+  assert.equal(transfer.sample(14000, 144e6, 400e6), "24s left");
+  assert.equal(transfer.sample(19000, 144e6, 400e6), "No data for 5s");
+  assert.equal(transfer.sample(19200, 144e6, 400e6), "No data for 5s");
+  assert.equal(transfer.sample(20200, 144.5e6, 400e6), "8m 30s left");
 });

@@ -28,8 +28,11 @@ def release(number):
     )
     packs = json.loads(files["vendor/packs.json"])["packs"]
     packs["runtime"]["key"] = f"runtime{number}"
-    for path, _, _ in packs["runtime"]["files"]:
+    for path, _, digest in packs["runtime"]["files"]:
         files[path] = (PUBLIC / path).read_bytes()
+        for index, _ in enumerate(packs["runtime"]["chunks"].get(digest, [])):
+            part = f"vendor/chunks/{digest}/{index}.bin"
+            files[part] = (PUBLIC / part).read_bytes()
     files["vendor/phonon/test.bin"] = b"saved model"
     packs["phonon"]["files"] = [
         ["vendor/phonon/test.bin", 11, hashlib.sha256(b"saved model").hexdigest()]
@@ -68,8 +71,10 @@ def check(browser, server):
     context = browser.new_context()
     context.set_default_timeout(10000)
     page = context.new_page()
-    # Fail the model write once, without affecting the worker's own shell cache.
-    page.add_init_script("""{
+    page.goto(origin)
+    page.locator("#download").wait_for()
+    # Fail the first model write only, not the subsequent clean installation.
+    page.evaluate("""() => {
         const put = Cache.prototype.put;
         Cache.prototype.put = function(key, response) {
             if (String(key).endsWith('/test.bin')) {
@@ -79,7 +84,10 @@ def check(browser, server):
             return put.call(this, key, response);
         };
     }""")
-    page.goto(origin)
+    assert not any("?install=" in path or "/vendor/extractor/" in path for path in server.requests)
+    first_size = page.inner_text("#download")
+    assert "PDF" not in page.inner_text("#download-prompt")
+    page.click("#download")
     ready = "!document.querySelector('#url').disabled"
     page.locator("#retry").wait_for()
     assert "save the speech model" in page.inner_text("#status")
@@ -129,6 +137,42 @@ def check(browser, server):
     print(
         "Failed update recovery, open-tab upgrade, saved draft, model reuse and offline restart OK."
     )
+
+    draft.close()
+    context.set_offline(False)
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    page.goto(origin + "?reset=1")
+    page.wait_for_function(ready)
+    assert page.url == origin
+
+    page.evaluate("""async () => {
+        const {packs} = await (await fetch('./vendor/packs.json')).json();
+        const pdf = await caches.open('read-pack-' + packs.pdf.key);
+        await pdf.put('/vendor/pdf/layout.onnx', new Response('pdf'));
+        await caches.open('unrelated');
+        await (await caches.open('read-parts-test-abc')).put('/checkpoint', new Response('part'));
+    }""")
+    server.requests.clear()
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.goto(origin + "?reset=1&seed=42", wait_until="commit")
+    page.locator("#download").wait_for()
+    assert page.url == origin + "?seed=42"
+    assert page.is_disabled("#url")
+    assert page.inner_text("#download") == first_size
+    assert "PDF" not in page.inner_text("#download-prompt")
+    assert not any("?install=" in path or "/vendor/extractor/" in path for path in server.requests)
+    assert page.evaluate("""async () => {
+        const names = await caches.keys();
+        return names.includes('unrelated') && !names.includes('read-parts-test-abc')
+            && !await caches.match('/vendor/phonon/test.bin')
+            && !await caches.match('/vendor/extractor/article_bg.wasm')
+            && !await caches.match('/vendor/pdf/layout.onnx');
+    }""")
+    page.click("#download")
+    page.wait_for_function(ready)
+    assert page.reload().from_service_worker
+    page.wait_for_function(ready)
+    print("Cancelling reset keeps downloads; confirming restores first-time setup once.")
 
 
 if __name__ == "__main__":

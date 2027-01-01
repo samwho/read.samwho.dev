@@ -8,6 +8,18 @@ function isReader(worker?: ServiceWorker | null) {
   return worker?.scriptURL.split("?")[0] === workerURL;
 }
 
+export async function resetOffline() {
+  const registration = await navigator.serviceWorker.getRegistration();
+  if (registration && isReader(registration.active)) await registration.unregister();
+
+  const names = await caches.keys();
+  await Promise.all(
+    names
+      .filter((name) => /^read-(shell|pack|parts)-/.test(name))
+      .map((name) => caches.delete(name)),
+  );
+}
+
 async function latestWorker() {
   const response = await fetch("./version.json", {
     cache: "no-store",

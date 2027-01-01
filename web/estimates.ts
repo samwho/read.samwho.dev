@@ -47,7 +47,7 @@ export class DownloadEstimate {
     if (now - this.active >= 5000) {
       this.start = this.last = now;
       this.fast = this.slow = 0;
-      return "Waiting for data…";
+      return `No data for ${Math.floor((now - this.active) / 1000)}s`;
     }
 
     const elapsed = (now - this.last) / 1000;
@@ -62,11 +62,7 @@ export class DownloadEstimate {
     const age = (this.last - this.start) / 1000;
     if (age < 1 || !this.fast) return "Estimating…";
     const speed = Math.min(this.fast / (1 - 2 ** (-age / 2)), this.slow / (1 - 2 ** (-age / 5)));
-    const rate =
-      speed >= 1e6
-        ? (speed / 1e6).toFixed(1) + " MB/s"
-        : Math.max(1, Math.round(speed / 1000)) + " kB/s";
-    return rate + " · " + remaining((total - bytes) / speed) + " left";
+    return remaining((total - bytes) / speed) + " left";
   }
 }
 

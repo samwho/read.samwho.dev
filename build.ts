@@ -187,7 +187,7 @@ async function pack(prefix: RegExp): Promise<Pack> {
 const packs: Inventory = {
   phonon: await pack(/^vendor\/phonon\//),
   pdf: await pack(/^vendor\/pdf\//),
-  runtime: await pack(/^vendor\/audio\/(?!NOTICE)/),
+  runtime: await pack(/^vendor\/(audio\/(?!NOTICE)|extractor\/)/),
 };
 for (const pack of Object.values(packs)) {
   for (const [path, size, hash] of pack.files) {
@@ -209,7 +209,7 @@ assets.push("vendor/packs.json");
 // the shell key in the registration URL to bypass long-lived HTTP caches.
 const [serviceWorker] = await compile(["web/offline/sw.ts"], { format: "iife" });
 const worker = await serviceWorker.text();
-const shell = await bundle(/^(?!vendor\/)|^vendor\/(extractor\/|packs\.json$)/, worker);
+const shell = await bundle(/^(?!vendor\/)|^vendor\/packs\.json$/, worker);
 writeFileSync("public/sw.js", "self.shell = " + JSON.stringify(shell) + ";\n" + worker);
 // Intentionally outside the offline inventory: this must always check the network.
 writeFileSync("public/version.json", JSON.stringify({ version: shell.key }) + "\n");
