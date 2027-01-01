@@ -101,7 +101,9 @@ export class Player {
   #article: Metadata | null = null;
   #autoplay = true;
   #session: ReturnType<typeof mediaControls> | null = null;
-  #pending: { position: number; attempts: number; retryAt: number } | null = null;
+  // Until the first play gesture, scrubbing selects a start position without
+  // touching the decoder. Once started, the native element owns the clock.
+  #startPosition: number | null = 0;
   #ended = false;
   #job = new AbortController();
   #tick = 0;
@@ -113,7 +115,6 @@ export class Player {
     // Native controls can start playback without going through play().
     this.audio.onplaying = () => this.#started();
     this.audio.ontimeupdate = () => {
-      if (this.#pending) this.#checkStart();
       if (!this.#tick && !document.hidden && !this.audio.paused) this.#started();
     };
     this.audio.onpause = () => {
@@ -245,7 +246,7 @@ export class Player {
         this.#session = mediaControls(this, this.#article!);
         this.audio.src = URL.createObjectURL(data);
         this.events.download(data);
-        if (this.index) this.#queueStart(this.#clips[this.index].start + priming);
+        if (this.index) this.#startPosition = this.#clips[this.index].start + priming;
         if (this.#autoplay) this.play();
       };
       const encode = (clip: Clip, index: number) => {
@@ -298,19 +299,22 @@ export class Player {
   async play() {
     if (this.playing || !this.#session) return;
     if (this.#ended && this.audio.ended) this.seek(0);
-    // Start inside the tap, even if Safari hasn't loaded metadata yet. Don't
-    // let the opening words escape while the decoder starts up for a seek.
-    if (this.#pending) this.audio.muted = true;
+    const position = this.#startPosition;
     const request = ++this.#request;
     try {
-      this.audio.playbackRate = this.rate;
+      // Keep these together in the tap. Before metadata, currentTime sets
+      // the native default playback start position. Don't start at zero
+      // muted and try to move a running decoder afterwards.
+      if (position) this.audio.currentTime = position;
       const started = this.audio.play();
+      this.#startPosition = null;
       // The native clock can already be running while the play promise and
       // playing event are outstanding. Reflect the tap now; roll back on denial.
       this.#startFollowing();
       await started;
     } catch (error) {
       if (request !== this.#request) return;
+      this.#startPosition = position;
       this.pause();
       // Blocked autoplay is an ordinary paused state, not a playback error.
       if (!(error instanceof Error && error.name === "NotAllowedError"))
@@ -320,6 +324,7 @@ export class Player {
 
   #started() {
     if (!this.#session || this.audio.paused || this.audio.ended) return;
+    this.#startPosition = null;
     this.#startFollowing();
   }
 
@@ -334,19 +339,17 @@ export class Player {
   }
 
   #sync() {
-    if (this.#ended || !this.#session || document.hidden) return;
-    if (this.#pending) {
-      this.#checkStart();
-      if (this.#pending) return;
-    }
+    if (this.#ended || !this.#session || this.#startPosition !== null || document.hidden) return;
     const time = this.time;
-    const index = passageAt(this.#clips, time);
+    // A native seek can round the requested boundary down by a fraction
+    // of a sample. Don't briefly highlight the previous passage.
+    const index = passageAt(this.#clips, time + 0.5 / 24000);
     if (index !== this.index) {
       this.index = index;
       this.events.move(index, false);
     }
     const clip = this.#clips[index];
-    const offset = time - clip.start;
+    const offset = Math.max(0, time - clip.start);
     if (this.playing) this.events.word(index, wordFrame(clip.starts, offset, this.rate));
     this.events.progress(index + Math.min(1, offset / clip.duration), offset);
   }
@@ -373,10 +376,6 @@ export class Player {
     this.playing = false;
     this.#stopFollowing();
     this.audio.pause();
-    if (this.#pending) {
-      this.audio.muted = false;
-      this.#queueStart(this.#pending.position);
-    }
     this.events.state("");
     this.#session?.update();
   }
@@ -397,52 +396,12 @@ export class Player {
 
     const time = this.#clips[this.index].start + offset;
     const position = time ? time + priming : 0;
-    if (this.#pending || !this.audio.readyState || (!this.playing && !this.audio.played.length)) {
-      // A paused seek before first playback can appear to succeed on iOS
-      // even though the decoder subsequently starts at zero.
-      this.#queueStart(position);
+    if (this.#startPosition !== null) {
+      this.#startPosition = position;
     } else {
       this.audio.currentTime = position;
       this.#session.update();
     }
-  }
-
-  #queueStart(position: number) {
-    this.#pending = { position, attempts: 0, retryAt: 0 };
-    if (this.playing) this.audio.muted = true;
-  }
-
-  #checkStart() {
-    const seek = this.#pending;
-    const audio = this.audio;
-    if (!seek || !this.playing || audio.paused) return;
-    const now = performance.now();
-    const time = audio.currentTime;
-    // While seeking, WebKit's currentTime can simply echo the assignment.
-    // Require progress beyond timestamp rounding, even if seeked never fires.
-    const progress = time - seek.position;
-    if (seek.attempts && progress >= 0.002 && progress < 1.5 * this.rate) {
-      this.#pending = null;
-      audio.muted = false;
-      return;
-    }
-    // Wait for a running decoder, not just metadata or a resolved play().
-    if (!seek.attempts && (!audio.readyState || !time)) {
-      if (!seek.retryAt) seek.retryAt = now + 3000;
-      if (now < seek.retryAt) return;
-    } else if (seek.attempts < 2) {
-      if (seek.attempts && now < seek.retryAt) return;
-      // Retry one MP3 frame earlier: a seek to the exact time WebKit is
-      // already reporting can be discarded as a no-op.
-      const preroll = seek.attempts ? 576 / 24000 : 0;
-      seek.attempts++;
-      seek.retryAt = now + 750;
-      audio.currentTime = Math.max(0, seek.position - preroll);
-      return;
-    }
-    if (now < seek.retryAt) return;
-    this.pause();
-    this.events.state("Couldn’t seek to this passage. Try pressing play again.");
   }
 
   #releaseSource() {
@@ -451,7 +410,6 @@ export class Player {
     if (this.audio.src) {
       URL.revokeObjectURL(this.audio.src);
       this.audio.pause();
-      this.audio.muted = false;
       this.audio.removeAttribute("src");
       this.audio.load();
     }
@@ -466,7 +424,7 @@ export class Player {
     this.#session?.close();
     this.#session = this.#article = null;
     this.#clips = [];
-    this.#pending = null;
+    this.#startPosition = 0;
     this.duration = 0;
     this.#ended = false;
   }

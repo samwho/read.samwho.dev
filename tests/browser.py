@@ -536,33 +536,19 @@ def check(browser, profile):
                         });
                     }
                 }
-                get seeking() { return this.holdSeek || super.seeking; }
-                get readyState() { return this.deferMetadata ? 0 : super.readyState; }
-                // During a stalled seek WebKit can report the requested time
-                // while the decoder is still playing from the beginning.
-                get currentTime() { return this.stalledAt ?? super.currentTime; }
-                set currentTime(value) {
-                    if (this.delayStart && (!super.currentTime || !this.dropped)) {
-                        this.dropped = true;
-                        this.stalledAt = value;
-                        return;
-                    }
-                    this.stalledAt = null;
-                    super.currentTime = value;
-                }
-                get mediaTime() { return super.currentTime; }
                 play() {
-                    // Model gesture-gated playback and metadata deferred until play().
-                    this.deferMetadata = false;
+                    // Block autoplay, but leave native seek, clock and metadata intact.
                     if (!this.attempted || !navigator.userActivation.isActive) {
                         this.attempted = true;
                         return Promise.reject(new DOMException("Tap required", "NotAllowedError"));
                     }
+                    this.startTime = this.currentTime;
+                    this.startedMuted = this.muted;
                     const started = super.play();
                     const sample = () => {
                         if (this.paused) return;
-                        if (!this.muted && !super.seeking && this.mediaTime > 0)
-                            this.firstAudible ??= this.mediaTime;
+                        if (!this.muted && !this.seeking && this.currentTime > 0)
+                            this.firstAudible ??= this.currentTime;
                         else requestAnimationFrame(sample);
                     };
                     requestAnimationFrame(sample);
@@ -588,13 +574,17 @@ def check(browser, profile):
         page.set_viewport_size({"width": 360, "height": 430})
         play_y = page.locator("#play").bounding_box()["y"]
         page.evaluate("""() => {
-            clip.delayStart = clip.holdSeek = clip.deferMetadata = true;
+            clip.delayStart = true;
             const seek = document.querySelector('#seek');
             seek.valueAsNumber = Number(seek.max) / 2;
             seek.dispatchEvent(new Event('input'));
             seek.dispatchEvent(new Event('change'));
         }""")
+        # The decoder stays untouched while scrubbing. On the tap it must
+        # already have the selected time when unmuted playback is requested.
+        assert page.evaluate("clip.paused && clip.currentTime === 0")
         page.click("#play")
+        assert page.evaluate("!clip.startedMuted && Math.abs(clip.startTime - secondPassage) < 0.1")
         page.wait_for_function("!clip.paused && clip.currentTime > 0")
         assert page.get_attribute("#play", "aria-label") == "Pause"
         page.wait_for_selector('[data-index="1"] .spoken', timeout=3000)
@@ -602,7 +592,7 @@ def check(browser, profile):
         page.wait_for_function("clip.firstAudible > 0", timeout=3000)
         actual, target = page.evaluate("[clip.firstAudible, secondPassage]")
         assert target <= actual < target + 0.5, (actual, target)
-        page.wait_for_function("!clip.muted && clip.mediaTime > clip.firstAudible + 0.1", timeout=3000)
+        page.wait_for_function("!clip.muted && clip.currentTime > clip.firstAudible + 0.1", timeout=3000)
         assert page.evaluate("clip.src") == src
         assert page.locator("#play").bounding_box()["y"] == play_y
         page.click("#play")
