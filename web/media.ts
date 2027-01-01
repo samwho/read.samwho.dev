@@ -16,11 +16,16 @@ export function mediaControls(player: Player, { title, author, artwork }: Metada
   const actions: Partial<Record<MediaSessionAction, MediaSessionActionHandler>> = {
     play: () => player.play(),
     pause: () => player.pause(),
-    seekbackward: ({ seekOffset }) => player.seekTime(player.time - (seekOffset ?? 15)),
-    seekforward: ({ seekOffset }) => player.seekTime(player.time + (seekOffset ?? 15)),
+    seekbackward: ({ seekOffset }) =>
+      player.seekTime(player.audio.currentTime - (seekOffset ?? 15)),
+    seekforward: ({ seekOffset }) => player.seekTime(player.audio.currentTime + (seekOffset ?? 15)),
+    // WebKit replaces its default commands once we register any handlers.
+    // Without seekto, iOS shows progress but disables dragging. Keep the
+    // command even after synthesis ends, without overriding the native clock.
+    seekto: ({ seekTime }) => {
+      if (seekTime !== undefined) player.seekTime(seekTime);
+    },
   };
-  // Let the OS scrub the native media element. A JS seekto handler and a
-  // separate position clock can race Safari's seek while the tab is suspended.
 
   function setActions(install: boolean) {
     for (const [action, handler] of Object.entries(actions)) {

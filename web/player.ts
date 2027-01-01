@@ -1,8 +1,9 @@
 import { defaultVoice } from "./voices.ts";
-import { wordFrame, wordStarts, trimPadding } from "./timing.ts";
+import { wordFrame, wordStarts, trimPadding, softenEdges } from "./timing.ts";
 
 import { compressClip } from "./clips.ts";
 import { mediaControls } from "./media.ts";
+import { Mp3Stream } from "./stream.ts";
 
 import type {
   EncodeRequest,
@@ -23,6 +24,7 @@ interface PlayerEvents {
   buffered(index: number, count: number, duration: number): void;
   progress(value: number, offset: number): void;
   word(index: number, frame: ReturnType<typeof wordFrame>): void;
+  playable(): void;
   download(mp3: Blob): void;
   failed(message: string): void;
 }
@@ -99,6 +101,8 @@ export class Player {
   #clips: Clip[] = [];
   #encoder: Worker | null = null;
   #article: Metadata | null = null;
+  #stream: Mp3Stream | null = null;
+  #file: Blob | null = null;
   #autoplay = true;
   #session: ReturnType<typeof mediaControls> | null = null;
   // Until the first play gesture, scrubbing selects a start position without
@@ -115,7 +119,22 @@ export class Player {
     // Native controls can start playback without going through play().
     this.audio.onplaying = () => this.#started();
     this.audio.ontimeupdate = () => {
+      if (
+        this.#stream?.failed &&
+        this.#file &&
+        !this.audio.paused &&
+        this.audio.currentTime + this.rate * 0.5 >= this.#stream.end
+      ) {
+        this.#useFile(this.#file);
+        return;
+      }
       if (!this.#tick && !document.hidden && !this.audio.paused) this.#started();
+    };
+    this.audio.onwaiting = () => {
+      // A suspended append may never finish. Only replace a stalled source
+      // once the file exists, not when a background timer happens to fire.
+      if (this.#file && this.#stream && !this.#stream.contains(this.audio.currentTime + 0.1))
+        this.#useFile(this.#file);
     };
     this.audio.onpause = () => {
       if (!this.audio.ended && this.audio.paused && this.playing) this.pause();
@@ -128,6 +147,18 @@ export class Player {
       this.events.move(this.index, true);
       this.events.state("Finished");
     };
+    this.audio.onseeking = () => {
+      // A native scrub can bypass seek() after the stream has finished.
+      // Reopen the retained file if Safari has since evicted the target.
+      if (
+        this.#file &&
+        this.#stream &&
+        !this.audio.ended &&
+        this.audio.currentTime < this.duration &&
+        !this.#stream.contains(this.audio.currentTime)
+      )
+        this.#useFile(this.#file);
+    };
     this.audio.onseeked = () => {
       if (this.#ended && !this.audio.ended) {
         this.#ended = false;
@@ -139,6 +170,7 @@ export class Player {
     };
     this.audio.onerror = () => {
       if (!this.audio.error) return;
+      if (this.#stream) return this.#streamFailed();
       if (this.audio.src) {
         this.pause();
         this.events.state("Couldn’t play this audio. Try downloading the MP3.");
@@ -218,6 +250,7 @@ export class Player {
     const { pcm, wordTimestamps } = result;
     signal.throwIfAborted();
     const samples = trimPadding(pcm, 24000, part, this.parts[index + 1]);
+    softenEdges(samples, 24000);
     return {
       start: this.duration,
       blob: encodeWav(samples),
@@ -226,8 +259,79 @@ export class Player {
     };
   }
 
-  // Encode as speech arrives, but expose a single seekable file to both
-  // the player and the system media controls only after the final flush.
+  // Only offer seeks into bytes the native decoder has actually received.
+  get #streamDuration() {
+    if (!this.#stream || this.#stream.finished) return null;
+    // The full file can satisfy any seek while a rejected stream drains.
+    if (this.#stream.failed && this.#file) return this.duration + priming;
+    return this.#stream.end;
+  }
+
+  get #seekableTime() {
+    const end = this.#streamDuration;
+    // Avoid seeking directly onto the last frame of a still-growing stream.
+    return end === null ? this.duration : Math.max(0, end - priming - 0.1);
+  }
+
+  get limit() {
+    if (!this.#session) return 0;
+    if (this.#streamDuration === null) return this.parts.length;
+    const time = this.#seekableTime;
+    const index = passageAt(this.#clips, time);
+    const clip = this.#clips[index];
+    return index + Math.min(1, (time - clip.start) / clip.duration);
+  }
+
+  #activate() {
+    this.#session = mediaControls(this, this.#article!);
+    if (this.index && !this.#startPosition)
+      this.#startPosition = this.#clips[this.index].start + priming;
+    this.events.playable();
+    if (this.#autoplay) void this.play();
+  }
+
+  #appended() {
+    const stream = this.#stream;
+    if (!stream) return;
+    if (!this.#session) {
+      // Buffer eight seconds of listening at the current speed. A voice
+      // change can start well into the article, not necessarily at zero.
+      const start = this.#clips[this.index]?.start;
+      if (start === undefined || stream.end < start + priming + 8 * this.rate) return;
+      this.#activate();
+    } else {
+      this.events.playable();
+      this.#session.update();
+    }
+  }
+
+  #remember() {
+    if (this.#session) {
+      this.#autoplay = this.playing;
+      this.#startPosition ??= this.audio.currentTime;
+      this.pause();
+    }
+    this.#releaseSource();
+  }
+
+  // An append failure does not invalidate the minutes of audio Safari may
+  // already have buffered. Keep the clock, controls and native source alive.
+  #streamFailed() {
+    this.#stream?.stopAppending();
+    if (!this.#session) this.#releaseSource();
+    else if (this.#file) {
+      if (this.audio.error || !this.#stream?.contains(this.audio.currentTime + 0.1))
+        this.#useFile(this.#file);
+      else this.#appended();
+    }
+  }
+
+  #useFile(file: Blob) {
+    this.#remember();
+    this.audio.src = URL.createObjectURL(file);
+    this.#activate();
+  }
+
   async #generate() {
     this.#job = new AbortController();
     const signal = this.#job.signal;
@@ -237,17 +341,42 @@ export class Player {
       worker.onerror = () => {
         if (!signal.aborted) this.#fail("Couldn’t encode audio.");
       };
+      const chunks: Blob[] = [];
       worker.onmessage = ({ data }: MessageEvent<EncodeResult>) => {
         if (signal.aborted) return;
         if ("error" in data) return this.#fail("Couldn’t encode audio.");
-        worker.terminate();
-        this.#encoder = null;
-        for (const clip of this.#clips) clip.blob = null;
-        this.#session = mediaControls(this, this.#article!);
-        this.audio.src = URL.createObjectURL(data);
-        this.events.download(data);
-        if (this.index) this.#startPosition = this.#clips[this.index].start + priming;
-        if (this.#autoplay) this.play();
+        const { bytes, last } = data;
+        chunks.push(new Blob([bytes]));
+        if (last) {
+          worker.terminate();
+          this.#encoder = null;
+          for (const clip of this.#clips) clip.blob = null;
+          this.#file = new Blob(chunks, { type: "audio/mpeg" });
+          this.events.download(this.#file);
+          // Short articles and unsupported browsers use a seekable file.
+          // Never swap out an active stream at the final frame.
+          // A waiting event can also precede the encoder's last message.
+          if (
+            !this.#session ||
+            (!this.audio.paused &&
+              !this.audio.seeking &&
+              this.audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA &&
+              !this.#stream?.contains(this.audio.currentTime + 0.1))
+          )
+            return this.#useFile(this.#file);
+          if (this.#stream?.failed) return this.#streamFailed();
+        } else if (chunks.length === 1) {
+          try {
+            this.#stream = Mp3Stream.open(
+              this.audio,
+              () => this.#appended(),
+              () => this.#streamFailed(),
+            );
+          } catch {
+            this.#releaseSource();
+          }
+        }
+        this.#stream?.append(bytes, last);
       };
       const encode = (clip: Clip, index: number) => {
         worker.postMessage({
@@ -280,6 +409,7 @@ export class Player {
   }
 
   #fail(message: string) {
+    this.#remember();
     this.#job.abort();
     this.#encoder?.terminate();
     this.#encoder = null;
@@ -382,7 +512,8 @@ export class Player {
   }
 
   seekSentence(index: number, sentence: number) {
-    if (!this.#session || index >= this.parts.length) return false;
+    const limit = this.limit;
+    if (index >= limit) return false;
     const { paragraph } = this.parts[index];
     // A long sentence may start in an earlier clip in the same paragraph.
     while (this.parts[index - 1]?.paragraph === paragraph &&
@@ -391,28 +522,38 @@ export class Player {
     const clip = this.#clips[index];
     const seconds = word === 0 ? 0 : clip.starts[word];
     if (seconds === undefined || seconds >= clip.duration) return false;
-    this.seek(index, seconds);
+    const value = index + seconds / clip.duration;
+    if (value >= limit) return false;
+    this.seek(value);
     return true;
   }
 
-  seekTime(time: number) {
-    if (!this.#clips.length || !Number.isFinite(time)) return;
-    const target = Math.max(0, Math.min(time, this.duration));
+  // Media Session positions are on the MP3 clock. seek() adds priming
+  // back when converting the passage offset to an audio.currentTime.
+  seekTime(position: number) {
+    if (!this.#session || !Number.isFinite(position)) return;
+    const target = Math.max(0, Math.min(position - priming, this.#seekableTime));
     const index = passageAt(this.#clips, target);
-    this.seek(index, target - this.#clips[index].start);
+    const clip = this.#clips[index];
+    this.seek(index + (target - clip.start) / clip.duration);
   }
 
-  seek(index: number, offset = 0) {
+  seek(value: number) {
     this.#ended = false;
-    this.index = Math.max(0, Math.min(index, this.parts.length - 1));
+    const target = Math.max(0, Math.min(value, this.#session ? this.limit : this.parts.length));
+    this.index = Math.min(Math.floor(target), this.parts.length - 1);
     this.events.move(this.index, false);
     if (!this.playing) this.events.state("");
     if (!this.#session) return;
 
-    if (offset) this.events.progress(this.index + offset / this.#clips[this.index].duration, offset);
+    const offset = (target - this.index) * this.#clips[this.index].duration;
     const time = this.#clips[this.index].start + offset;
     const position = time ? time + priming : 0;
-    if (this.#startPosition !== null) {
+    if (offset) this.events.progress(target, offset);
+    if (this.#file && this.#stream && !this.#stream.contains(position)) {
+      this.#startPosition = position;
+      this.#useFile(this.#file);
+    } else if (this.#startPosition !== null) {
       this.#startPosition = position;
     } else {
       this.audio.currentTime = position;
@@ -423,6 +564,12 @@ export class Player {
   #releaseSource() {
     this.#request++;
     this.#stopFollowing();
+    this.#session?.close();
+    this.#session = null;
+    this.#stream?.stopAppending();
+    this.#stream = null;
+    this.audio.disableRemotePlayback = false;
+    this.audio.removeAttribute("x-webkit-airplay");
     if (this.audio.src) {
       URL.revokeObjectURL(this.audio.src);
       this.audio.pause();
@@ -437,8 +584,7 @@ export class Player {
     this.#encoder?.terminate();
     this.#encoder = null;
     this.#releaseSource();
-    this.#session?.close();
-    this.#session = this.#article = null;
+    this.#file = this.#article = null;
     this.#clips = [];
     this.#startPosition = 0;
     this.duration = 0;

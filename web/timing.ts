@@ -26,6 +26,17 @@ export function trimPadding(pcm: Float32Array, rate: number, part: Paragraph, ne
   return pcm.subarray(Math.max(0, start - 6 * frame), end + tail * frame);
 }
 
+// Phonon can produce a short transient even in the quiet leading padding.
+// Taper after trimming, without shifting the word clock or adding silence.
+export function softenEdges(samples: Float32Array, rate: number) {
+  const n = Math.min(Math.round(rate * 0.015), Math.floor(samples.length / 2));
+  for (let i = 0; i < n; i++) {
+    const gain = 0.5 - 0.5 * Math.cos((Math.PI * i) / n);
+    samples[i] *= gain;
+    samples[samples.length - 1 - i] *= gain;
+  }
+}
+
 // Fallback when a clip lacks timestamps: share the *voiced* frames of this actual
 // utterance among its words. A pause shouldn't eat into the next word.
 export function estimate(pcm: Float32Array, words: Words) {

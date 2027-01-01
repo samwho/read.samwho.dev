@@ -37,7 +37,7 @@ let offset = 0;
 const timeLabel = $("position");
 
 function showTime() {
-  if (!clock) return;
+  if (!clock || !save.hasAttribute("href")) return;
   const label = clock.label(offset);
   if (timeLabel.textContent !== label) timeLabel.textContent = label;
 }
@@ -74,6 +74,7 @@ function showGeneration(index: number, words: number) {
   estimate ??= new GenerationEstimate(now, clock.generated);
   const { done, seconds } = estimate.sample(now, clock, index, words);
   fillGenerated(index + (done - clock.generated) / clock.words[index]);
+  if (!generation.open) return;
   generationProgress.hidden = false;
   generationProgress.max = clock.total;
   generationProgress.value = done;
@@ -122,7 +123,7 @@ const player = new Player({
     clock.move(ended ? length : index);
     seek.setAttribute("aria-valuetext", `Passage ${index + 1} of ${length}`);
     $<HTMLButtonElement>("prev").disabled = index === 0;
-    $<HTMLButtonElement>("next").disabled = index === length - 1;
+    $<HTMLButtonElement>("next").disabled = index + 1 >= player.limit;
     position(ended ? length : index);
     moveTo(ended ? null : index);
   },
@@ -135,12 +136,15 @@ const player = new Player({
   },
   generating: showGeneration,
   buffered: showGenerated,
+  playable() {
+    if (generation.open) hideGeneration();
+    $<HTMLButtonElement>("next").disabled = player.index + 1 >= player.limit;
+  },
   download(mp3) {
     const title = $("title").textContent || "Article";
     save.download = title.replace(/[\\/:*?"<>|]/g, "-").slice(0, 100) + ".mp3";
     save.href = URL.createObjectURL(mp3);
     showTime();
-    hideGeneration();
   },
   progress: position,
   failed(message) {
@@ -149,6 +153,7 @@ const player = new Player({
     generationDetail.textContent = message;
     generationProgress.hidden = true;
     retry.hidden = false;
+    if (!generation.open) generation.showModal();
     retry.focus({ preventScroll: true });
   },
   word: highlight,
@@ -227,11 +232,12 @@ retry.onclick = () => {
 };
 seek.oninput = () => {
   scrubbing = true;
+  seek.valueAsNumber = Math.min(seek.valueAsNumber, player.limit);
   seek.style.setProperty("--played", `${(100 * seek.valueAsNumber) / Number(seek.max)}%`);
 };
 seek.onchange = () => {
   scrubbing = false;
-  player.seek(Math.min(Math.floor(seek.valueAsNumber), player.parts.length - 1));
+  player.seek(seek.valueAsNumber);
 };
 seek.onpointercancel = () => {
   scrubbing = false;
@@ -240,7 +246,7 @@ seek.onkeydown = (event) => {
   const direction = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key];
   if (!direction) return;
   event.preventDefault();
-  player.seek(Math.max(0, Math.min(player.index + direction, player.parts.length - 1)));
+  if (player.index + direction < player.limit) player.seek(player.index + direction);
 };
 $<HTMLButtonElement>("prev").onclick = () => player.seek(player.index - 1);
 $<HTMLButtonElement>("next").onclick = () => player.seek(player.index + 1);
@@ -299,7 +305,6 @@ function read(article: Article, parts: Passage[]) {
   }
   const rendered = render(article, parts);
   seek.max = String(rendered.length);
-  seek.disabled = rendered.length === 1;
   window.scrollTo(0, 0);
   document.querySelector("article")!.focus({ preventScroll: true });
   player.start(metadata, rendered);

@@ -59,4 +59,4 @@ export interface EncodeRequest {
   last: boolean;
 }
 
-export type EncodeResult = WorkerResult<Blob>;
+export type EncodeResult = WorkerResult<{ bytes: ArrayBuffer; last: boolean }>;

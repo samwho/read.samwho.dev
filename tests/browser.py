@@ -597,6 +597,7 @@ def check(browser, profile):
         assert page.url == URL
         assert page.inner_text("#title") == "An afternoon walk"
         page.wait_for_function("clip.attempted && clip.paused")
+        page.wait_for_selector('#save[href]')
         assert not page.inner_text("#playing")
         assert page.get_attribute("#play", "aria-label") == "Play"
         page.wait_for_function("navigator.mediaSession.metadata?.artwork[0].src.startsWith('data:image/png')")
@@ -742,8 +743,10 @@ def check(browser, profile):
         page.evaluate("actions.seekbackward({})")
         page.wait_for_selector('[data-index="0"] .spoken')
         assert page.evaluate("audio.src") == track
-        # A voice change must lock the reader again until the entire MP3 is ready.
+        # Unsupported browsers retain the complete-file path after a voice change.
         page.evaluate("""() => {
+            window.canStream = MediaSource.isTypeSupported;
+            MediaSource.isTypeSupported = () => false;
             window.positionOverrides = [];
             const session = navigator.mediaSession;
             const setPosition = session.setPositionState.bind(session);
@@ -777,14 +780,14 @@ def check(browser, profile):
         assert page.locator("footer s-progress, footer .spinner").count() == 0
         # Simulate the OS seeking the finished track while rendering is suspended.
         # Nothing should republish the old position, including when paused.
-        assert page.evaluate("!actions.seekto && !positionOverrides.length")
+        assert page.evaluate("!!actions.seekto && !positionOverrides.length")
         native = page.evaluate("audio.src")
         play_y = page.locator("#play").bounding_box()["y"]
         page.evaluate("""() => {
             actions.pause();
             Object.defineProperty(document, 'hidden', {value: true, configurable: true});
             document.dispatchEvent(new Event('visibilitychange'));
-            audio.currentTime = audio.duration - 0.5;
+            actions.seekto({seekTime: audio.duration - 0.5});
         }""")
         page.wait_for_function("!audio.seeking && audio.currentTime > audio.duration - 1")
         page.evaluate("""() => {
@@ -793,10 +796,130 @@ def check(browser, profile):
         }""")
         assert page.evaluate("audio.paused && document.querySelector('#next').disabled")
         assert page.locator("#play").bounding_box()["y"] == play_y
-        page.evaluate("audio.currentTime = 1; actions.play()")
+        page.evaluate("actions.seekto({seekTime: 1}); actions.play()")
         page.wait_for_selector('[data-index="0"] .spoken')
         assert page.evaluate("audio.currentTime >= 1 && !positionOverrides.length")
         assert page.evaluate("audio.src") == native
+        page.click('#back')
+
+        assert page.evaluate("!actions.seekto")
+        # Hold synthesis after two real passages without mocking the decoder.
+        # The reader should already be usable and seeks must stay in range.
+        page.evaluate("""() => {
+            MediaSource.isTypeSupported = window.canStream;
+            const send = Worker.prototype.postMessage;
+            window.gateAt = 3;
+            Worker.prototype.postMessage = function(data, ...args) {
+                if (data.voiceId && --window.gateAt === 0) {
+                    window.resumeSpeech = () => send.call(this, data, ...args);
+                    return;
+                }
+                send.call(this, data, ...args);
+            };
+            const append = SourceBuffer.prototype.appendBuffer;
+            window.mp3Frames = [];
+            SourceBuffer.prototype.appendBuffer = function(bytes) {
+                if (window.rejectAppend) {
+                    window.rejectAppend = false;
+                    throw new DOMException('Buffer full', 'QuotaExceededError');
+                }
+                mp3Frames.push(bytes.slice(0));
+                append.call(this, bytes);
+            };
+        }""")
+        page.fill('#source', '\n\n'.join([TEXT] * 5))
+        page.click('#submit')
+        page.wait_for_function('''() => window.resumeSpeech && mp3Frames.length === 2
+            && !audio.paused && audio.currentTime > 0''', timeout=30000)
+        page.wait_for_selector('[data-index="0"] .spoken')
+        assert page.is_hidden('#generation') and page.is_hidden('#save')
+        assert not page.inner_text('#position')
+        assert page.eval_on_selector('#seek', '''seek => {
+            const fill = parseFloat(seek.style.getPropertyValue('--generated'));
+            return fill > 0 && fill < 100;
+        }''')
+        streaming, prefix = page.evaluate('[audio.src, audio.duration]')
+        assert page.evaluate('''!!actions.seekto && !positionOverrides.length &&
+            Number.isFinite(audio.duration) && Math.abs(audio.duration - audio.buffered.end(0)) < 0.1''')
+        page.click('#play')
+        page.click('#next')
+        assert page.is_disabled('#next') and page.is_enabled('#prev')
+        page.evaluate("""() => {
+            const seek = document.querySelector('#seek');
+            seek.value = seek.max;
+            seek.dispatchEvent(new Event('input'));
+            seek.dispatchEvent(new Event('change'));
+        }""")
+        assert page.eval_on_selector('#seek', '''seek =>
+            seek.valueAsNumber < 2 && audio.currentTime <= audio.buffered.end(0)''')
+        page.click('#prev')
+        page.evaluate('resumeSpeech()')
+        page.wait_for_function('t => mp3Frames.length === 5 && Number.isFinite(audio.duration) && audio.duration > t', arg=prefix + 1)
+        assert page.evaluate('expected => audio.src === expected && audio.paused', streaming)
+        assert page.evaluate('audio.duration') > prefix
+        assert page.evaluate('!!actions.seekto && !positionOverrides.length')
+        page.evaluate('t => actions.seekto({seekTime: t})', prefix + 1)
+        page.wait_for_function(
+            't => !audio.seeking && Math.abs(audio.currentTime - t) < 0.01',
+            arg=prefix + 1, timeout=3000,
+        )
+        assert page.evaluate('audio.paused')
+        page.evaluate('actions.seekto({seekTime: 0})')
+        assert ' / ' in page.inner_text('#position')
+        assert page.evaluate("""async () => {
+            const saved = await (await fetch(document.querySelector('#save').href)).arrayBuffer();
+            const played = new Uint8Array(await new Blob(mp3Frames).arrayBuffer());
+            return played.length === saved.byteLength && new Uint8Array(saved).every((b, i) => b === played[i]);
+        }""")
+        page.click('#play')
+        page.wait_for_selector('[data-index="0"] .spoken')
+        page.click('#back')
+        # Fail an append after a lock-screen seek. Keep the last passage
+        # ungenerated until we've observed uninterrupted buffered playback.
+        page.evaluate('window.resumeSpeech = null; window.gateAt = 3')
+        page.fill('#source', '\n\n'.join([TEXT] * 4))
+        page.click('#submit')
+        page.wait_for_function('window.resumeSpeech && !audio.paused && audio.currentTime > 0')
+        page.wait_for_function('audio.buffered.length && audio.buffered.end(0) > 12')
+        assert page.evaluate('''!!actions.seekto && !positionOverrides.length &&
+            Number.isFinite(audio.duration) && Math.abs(audio.duration - audio.buffered.end(0)) < 0.1''')
+        page.evaluate('''() => {
+            Object.defineProperty(document, 'hidden', {value: true, configurable: true});
+            document.dispatchEvent(new Event('visibilitychange'));
+            actions.seekto({seekTime: audio.duration - 5});
+        }''')
+        page.wait_for_function('!audio.seeking && audio.currentTime > 2')
+        original, at = page.evaluate('[audio.src, audio.currentTime]')
+        page.evaluate('''() => {
+            window.interruptions = [];
+            audio.addEventListener('pause', () => interruptions.push('pause'));
+            new MutationObserver(() => interruptions.push('modal')).observe(
+                document.querySelector('#generation'), {attributeFilter: ['open']});
+            delete document.hidden;
+            document.dispatchEvent(new Event('visibilitychange'));
+            window.rejectAppend = true;
+            window.gateAt = 1;
+            const resume = window.resumeSpeech;
+            window.resumeSpeech = null;
+            resume();
+        }''')
+        page.wait_for_function('window.resumeSpeech && !rejectAppend', timeout=10000)
+        page.wait_for_function('at => audio.currentTime > at + 0.5', arg=at, timeout=3000)
+        assert page.is_hidden('#save') and page.is_hidden('#generation')
+        assert page.evaluate('audio.src') == original and not page.evaluate('interruptions')
+        page.evaluate('resumeSpeech()')
+        page.wait_for_selector('#save[href]')
+        assert page.evaluate('audio.src') == original and not page.evaluate('interruptions')
+        # Seeking beyond the native prefix switches to the retained file.
+        page.evaluate('actions.seekforward({seekOffset: 7})')
+        page.wait_for_function(
+            'at => !audio.paused && !audio.seeking && audio.currentTime > at + 6',
+            arg=at, timeout=5000,
+        )
+        assert page.evaluate('audio.src') != original
+        assert page.evaluate('!!actions.seekto && !interruptions.includes("modal")')
+        page.wait_for_selector('[data-index="2"] .spoken', timeout=3000)
+        print('Progressive playback, clamped seeking, exact download and rejected append fallback OK.')
         page.reload()
         wait_ready(page, cached=True)
         assert not page.input_value("#source") and not page.text_content("#copy")

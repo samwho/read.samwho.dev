@@ -518,6 +518,7 @@ html:has(#generation[open]) {
   color: var(--link);
   cursor: pointer;
 }
+#save:not([href]) { visibility: hidden; }
 #save:is(:hover, :focus-visible) {
   background: var(--color-action-ghost-background-hover);
 }

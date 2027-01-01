@@ -13,7 +13,7 @@ import {
   sharedLink,
   siteIcons,
 } from "../web/articles.ts";
-import { wordFrame, wordStarts, estimate, trimPadding } from "../web/timing.ts";
+import { wordFrame, wordStarts, estimate, trimPadding, softenEdges } from "../web/timing.ts";
 import { DownloadEstimate } from "../web/download.ts";
 import { ArticleClock, GenerationEstimate } from "../web/clock.ts";
 import { compressClip, restoreClip } from "../web/clips.ts";
@@ -175,24 +175,36 @@ test("the media clock can skip many passages in either direction after suspensio
   assert.equal(passageAt(clips, 1.249), 0);
 });
 
-test("multiple passages produce one continuous MP3 without intermediate playback", async () => {
+test("15 ms passage fades leave the timing and the interior of speech intact", () => {
+  const samples = new Float32Array(24000).fill(1);
+  softenEdges(samples, 24000);
+  assert.equal(samples[0], 0);
+  assert.equal(samples.at(-1), 0);
+  assert.equal(samples[180], 0.5);
+  assert.equal(samples.at(-181), 0.5);
+  assert.ok(samples.subarray(360, -360).every((n) => n === 1));
+});
+
+test("intermediate MP3 frames concatenate byte-for-byte to one uninterrupted encode", async () => {
   const { Mp3Encoder } = await import("@breezystack/lamejs");
   const worker = new Worker(new URL("../web/mp3.ts", import.meta.url));
   const samples = Float32Array.from({ length: 24000 }, (_, i) => Math.sin(i / 10) / 2);
-  const result = new Promise<Blob>((resolve, reject) => {
-    worker.onerror = reject;
-    worker.onmessage = ({ data }: MessageEvent<EncodeResult>) => {
-      if (data instanceof Blob) resolve(data);
-      else reject(new Error(data.error));
-    };
-  });
-  worker.postMessage({ blob: encodeWav(samples.slice(0, 7300)), last: false });
-  worker.postMessage({
-    blob: await compressClip(encodeWav(samples.slice(7300))),
-    last: true,
-  });
-  const audio = await result.finally(() => worker.terminate());
-  assert.equal(audio.type, "audio/mpeg");
+  function append(blob: Blob, last: boolean) {
+    return new Promise<ArrayBuffer>((resolve, reject) => {
+      worker.onerror = reject;
+      worker.onmessage = ({ data }: MessageEvent<EncodeResult>) => {
+        if ("error" in data) return reject(new Error(data.error));
+        if (data.last !== last) return reject(new Error("Unexpected flush"));
+        resolve(data.bytes);
+      };
+      worker.postMessage({ blob, last });
+    });
+  }
+  const first = await append(encodeWav(samples.slice(0, 7300)), false);
+  assert.ok(first.byteLength > 0);
+  const second = await append(await compressClip(encodeWav(samples.slice(7300))), true);
+  worker.terminate();
+  const audio = new Blob([first, second]);
   const encoder = new Mp3Encoder(1, 24000, 64);
   const pcm = Int16Array.from(samples, (n) => Math.round(n * 32768));
   const expected = new Blob([encoder.encodeBuffer(pcm).slice(), encoder.flush().slice()]);
