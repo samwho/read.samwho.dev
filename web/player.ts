@@ -145,7 +145,6 @@ export class Player {
       this.#ended = true;
       this.index = this.parts.length - 1;
       this.events.move(this.index, true);
-      this.events.state("Finished");
     };
     this.audio.onseeking = () => {
       // A native scrub can bypass seek() after the stream has finished.

@@ -432,6 +432,7 @@ test("a blocked page gets one same-origin POST containing only the URL without a
   );
   const result = await importArticle({ url: link + "#start" }, (stage) => stages.push(stage));
   assert.equal(result.title, "Memory Allocation");
+  assert.equal(result.hostname, "samwho.dev");
   assert.equal(result.text, "A paragraph.");
   assert.equal(stages.length, 3);
   assert.match(stages[0], /browser/);

@@ -602,6 +602,7 @@ def check(browser, profile):
         assert page.get_attribute("#play", "aria-label") == "Play"
         page.wait_for_function("navigator.mediaSession.metadata?.artwork[0].src.startsWith('data:image/png')")
         assert page.evaluate("navigator.mediaSession.metadata.artwork[0].sizes") == "512x512"
+        assert page.evaluate("navigator.mediaSession.metadata.artist") == "example.org"
         assert page.is_hidden("#generation")
         src = page.evaluate("clip.src")
         original_size = page.viewport_size
@@ -686,6 +687,7 @@ def check(browser, profile):
         assert not page.inner_text("#playing")
         track = page.evaluate("audio.src")
         assert page.evaluate("navigator.mediaSession.metadata.title") == "Read aloud"
+        assert page.evaluate("navigator.mediaSession.metadata.artist") == "read.samwho.dev"
         assert page.locator("#copy .buffered:has(.spoken)").text_content() == TEXT
         assert page.is_visible("#word-box.visible")
         assert page.locator("#follow").count() == 0

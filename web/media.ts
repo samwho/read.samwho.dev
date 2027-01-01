@@ -3,7 +3,7 @@ import type { Metadata } from "./types.ts";
 
 // Support varies by browser and action; missing system controls must never
 // prevent an article from playing through the in-page controls.
-export function mediaControls(player: Player, { title, author, artwork }: Metadata) {
+export function mediaControls(player: Player, { title, hostname, author, artwork }: Metadata) {
   const audioSession = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
   const previous = audioSession?.type;
   try {
@@ -40,7 +40,8 @@ export function mediaControls(player: Player, { title, author, artwork }: Metada
     if (globalThis.MediaMetadata) {
       const metadata = new MediaMetadata({
         title: title || "Read aloud",
-        artist: author || "read.samwho.dev",
+        artist: hostname || "read.samwho.dev",
+        album: author || "",
         artwork: [192, 512].map((size) => ({
           src: new URL(`./icon-${size}.png`, location.href).href,
           sizes: `${size}x${size}`,

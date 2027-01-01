@@ -232,8 +232,10 @@ export async function importArticle(
     }
     article.title = (result.title?.trim() || source.fallbackTitle).slice(0, 250);
     article.author = result.author?.trim().slice(0, 250);
-    if (source.page)
+    if (source.page) {
+      article.hostname = source.page.hostname;
       article.icons = { urls: siteIcons(source.page, result.icons), relay: source.relay };
+    }
     article.text = result.text;
   }
   article.text = article.text

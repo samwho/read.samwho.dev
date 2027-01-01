@@ -1,5 +1,6 @@
 export interface Metadata {
   title: string;
+  hostname?: string;
   author?: string;
   artwork?: Promise<string | undefined>;
 }

@@ -298,7 +298,7 @@ function read(article: Article, parts: Passage[]) {
   $("toolbar").append(voice);
   $("title").textContent = article.title;
   $("title").hidden = !article.title;
-  metadata = { title: article.title, author: article.author };
+  metadata = { title: article.title, hostname: article.hostname, author: article.author };
   if (article.icons?.urls.length && navigator.mediaSession && globalThis.MediaMetadata) {
     artworkRequest = new AbortController();
     metadata.artwork = loadArtwork(article.icons, artworkRequest.signal);
