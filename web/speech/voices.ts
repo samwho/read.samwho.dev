@@ -1,4 +1,31 @@
-export const defaultVoice = "Reuben";
+// Prefer an explicit choice, even if the browser language has since changed.
+// Otherwise use the first supported browser language, then the closest accent.
+export function preferredVoice(saved: string | null, languages: readonly string[]) {
+  if (saved && groups.some(([, names]) => names.includes(saved))) return saved;
+  for (const tag of languages) {
+    let locale: Intl.Locale;
+    try {
+      locale = new Intl.Locale(tag);
+    } catch {
+      continue;
+    }
+    const { language, region } = locale;
+    switch (language) {
+      case "en":
+        return region === "US" || region === "CA" ? "Miles" : "Reuben";
+      case "es":
+        return !region || region === "ES" || region === "GQ" ? "Alba" : "Aldo";
+      case "fr":
+        return "Coralie";
+      case "de":
+        return "Anton";
+      case "pt":
+        return "Davi";
+    }
+  }
+  return "Reuben";
+}
+
 export const groups: [string, string[]][] = [
   [
     "British English · Female",

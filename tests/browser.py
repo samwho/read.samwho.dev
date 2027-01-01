@@ -25,6 +25,7 @@ def check(browser, profile):
     errors = []
     visits = []
     ranges = []
+    preferences = {}
 
     def launch(offline):
         ctx = browser.launch_persistent_context(
@@ -46,6 +47,7 @@ def check(browser, profile):
             ],
             viewport={"width": 375, "height": 812},
             color_scheme="dark",
+            locale="en-US",
         )
         ctx.set_offline(offline)
         page = ctx.pages[0]
@@ -153,7 +155,7 @@ def check(browser, profile):
         assert all(page.is_enabled(selector) for selector in fields)
         if cached:
             assert not page.evaluate("window.sawSetup || window.sawPrompt")
-        assert page.input_value("#voice select") == "Reuben"
+        assert page.input_value("#voice select") == preferences.get("read.voice", "Miles")
         picker = page.locator("#voice select")
         assert picker.locator("option").count() == 107
         assert picker.locator("optgroup").count() == 15
@@ -207,6 +209,7 @@ def check(browser, profile):
 
     def choose(page, name):
         page.select_option("#voice select", name)
+        preferences["read.voice"] = name
         page.wait_for_function("!document.querySelector('#submit').disabled")
         return page.input_value("#voice select")
 
@@ -233,8 +236,9 @@ def check(browser, profile):
 
     def check_storage(page):
         assert page.evaluate(
-            "async () => (await indexedDB.databases()).length === 0 && !localStorage.length && !sessionStorage.length"
+            "async () => (await indexedDB.databases()).length === 0 && !sessionStorage.length"
         )
+        assert page.evaluate("Object.fromEntries(Object.entries(localStorage))") == preferences
         keys = page.evaluate(
             "async () => (await Promise.all((await caches.keys()).map(async n => (await (await caches.open(n)).keys()).map(r => r.url)))).flat()"
         )
@@ -441,6 +445,15 @@ def check(browser, profile):
         assert not page.input_value("#file") and page.is_hidden("#error")
         page.press("#url", "Enter")
         page.locator("#reader").wait_for()
+        assert page.evaluate("""() =>
+            document.activeElement.matches('article') &&
+            getComputedStyle(document.activeElement).outlineStyle === 'none'
+        """)
+        page.keyboard.press("Tab")
+        assert page.evaluate("""() =>
+            document.activeElement.matches(':focus-visible') &&
+            getComputedStyle(document.activeElement).outlineStyle !== 'none'
+        """)
         assert page.text_content("#title") == "An afternoon walk"
         assert TEXT in page.inner_text("#copy")
         assert "Unrelated menu" not in page.inner_text("#copy")
@@ -1025,8 +1038,16 @@ def check(browser, profile):
         assert page.evaluate('!!actions.seekto && !interruptions.includes("generation failure")')
         page.wait_for_selector('[data-index="2"] .spoken', timeout=3000)
         print('Progressive playback, clamped seeking, exact download and rejected append fallback OK.')
+        page.click("#speed")
+        page.click('#speed-options button[value="1.5"]')
+        preferences["read.speed"] = "1.5"
         page.reload()
         wait_ready(page, cached=True)
+        assert page.text_content("#speed") == "1.5×"
+        assert page.get_attribute("#speed", "aria-label") == "Playback speed: 1.5×"
+        assert page.get_attribute('#speed-options [aria-pressed="true"]', "value") == "1.5"
+        assert page.evaluate("audio.playbackRate === 1.5 && audio.defaultPlaybackRate === 1.5")
+        print("Voice and speed survive offline reload; only those preferences are stored.")
         assert not page.input_value("#source") and not page.text_content("#copy")
         assert page.is_visible("#home")
         check_storage(page)

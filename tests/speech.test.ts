@@ -6,8 +6,22 @@ import { Narrator, speechSettings } from "../web/speech/generation.ts";
 import type { EncodeRequest, EncodeResult, SpeechRequest } from "../web/speech/messages.ts";
 import { wordStarts, estimate, trimPadding, softenEdges } from "../web/speech/timing.ts";
 import { passages } from "../web/speech/passages.ts";
+import { preferredVoice } from "../web/speech/voices.ts";
 
 afterEach(restoreGlobals);
+
+test("voice selection prioritises a saved voice, then browser languages and regional accents", () => {
+  assert.equal(preferredVoice("Old Mortlake", ["de-DE"]), "Old Mortlake");
+  assert.equal(preferredVoice("Removed voice", ["ja-JP", "fr-CA", "en-US"]), "Coralie");
+  assert.equal(preferredVoice(null, ["en-GB"]), "Reuben");
+  assert.equal(preferredVoice(null, ["en-US"]), "Miles");
+  assert.equal(preferredVoice(null, ["es-ES"]), "Alba");
+  assert.equal(preferredVoice(null, ["es-MX"]), "Aldo");
+  assert.equal(preferredVoice(null, ["es-419"]), "Aldo");
+  assert.equal(preferredVoice(null, ["de"]), "Anton");
+  assert.equal(preferredVoice(null, ["pt-BR"]), "Davi");
+  assert.equal(preferredVoice(null, ["invalid locale", "ja-JP"]), "Reuben");
+});
 
 test("a GPU error retries on CPU and an encoder retry reuses completed speech", async () => {
   stub("location", { search: "" });

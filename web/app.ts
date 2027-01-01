@@ -4,9 +4,10 @@ import { sharedInput } from "./article/validate.ts";
 import { DownloadCancelled, loading } from "./loading.ts";
 import { resetOffline, startOffline, watchUpdates } from "./offline/client.ts";
 import { planPdf, planSpeech } from "./offline/install.ts";
+import { clearPreferences, preference, savePreference } from "./preferences.ts";
 import * as reader from "./reader.ts";
 import { split } from "./speech/passages.ts";
-import { defaultVoice, groups } from "./speech/voices.ts";
+import { groups, preferredVoice } from "./speech/voices.ts";
 
 import type { Button } from "../components/Button";
 import type { Select } from "../components/Select";
@@ -23,7 +24,20 @@ const voice = $<Select>("voice");
 const source = $<HTMLTextAreaElement>("source");
 let inventory: Inventory;
 let pendingShare: ReturnType<typeof sharedInput> | null = null;
-let selectedVoice = defaultVoice;
+let selectedVoice = preferredVoice(
+  preference("voice"),
+  navigator.languages.length ? navigator.languages : [navigator.language],
+);
+
+voice.replaceChildren(
+  ...groups.map(([label, voices]) => {
+    const group = document.createElement("optgroup");
+    group.label = label;
+    group.append(...voices.map((name) => new Option(name, name)));
+    return group;
+  }),
+);
+voice.value = selectedVoice;
 
 function resetRequested() {
   const address = new URL(location.href);
@@ -34,7 +48,7 @@ function resetRequested() {
   return (
     window === window.top &&
     window.confirm(
-      "Delete this reader’s offline files, including speech models, PDF tools and partial downloads? You’ll need a connection to set up the reader again.",
+      "Delete this reader’s saved voice, playback speed and offline files, including speech models, PDF tools and partial downloads? You’ll need a connection to set up the reader again.",
     )
   );
 }
@@ -43,6 +57,7 @@ async function reset() {
   const task = loading();
   task.report("Removing offline files…");
   try {
+    clearPreferences();
     await resetOffline();
     location.reload();
   } catch (error) {
@@ -55,15 +70,6 @@ async function prepare() {
   try {
     const packs = await startOffline(task.report);
     inventory = packs;
-    voice.replaceChildren(
-      ...groups.map(([label, voices]) => {
-        const group = document.createElement("optgroup");
-        group.label = label;
-        group.append(...voices.map((name) => new Option(name, name)));
-        return group;
-      }),
-    );
-    voice.value = selectedVoice;
     task.report("Checking saved speech model…");
     await task.install(await planSpeech(packs));
     task.finish();
@@ -83,6 +89,7 @@ function enableForm() {
 voice.onchange = () => {
   if (!voice.value || voice.value === selectedVoice) return;
   selectedVoice = voice.value;
+  savePreference("voice", selectedVoice);
   reader.changeVoice(selectedVoice);
 };
 

@@ -1,6 +1,6 @@
 # read.samwho.dev
 
-Enter an **Article URL**, choose an **HTML or PDF file**, or paste text. Choose a voice (default: Reuben) and press **Read aloud**. Speech and word highlighting run on the device. **New article** and reload discard the current article. There is no account, article library, upload endpoint or inference API.
+Enter an **Article URL**, choose an **HTML or PDF file**, or paste text. Choose a voice and press **Read aloud**. Speech and word highlighting run on the device. **New article** and reload discard the current article. There is no account, article library, upload endpoint or inference API.
 
 Local files stay on your device. They skip the article and icon requests and use the same extraction and size limits as links. HTML files work offline after initial setup. For PDFs, open one while online first to install the PDF tools.
 
@@ -81,7 +81,7 @@ Cache Storage contains only app assets and models. Large local runtime files are
 
 [Phonon 40M Multilingual](https://huggingface.co/gradium/phonon-40m-multilingual) runs locally via [Blixt’s runtime](https://github.com/blixt/phonon/tree/main/phonon-40m) on WebGPU with CPU/WASM fallback. The [converted INT8 weights and tokenizer](https://huggingface.co/blixt/phonon-40m-webgpu) are **noncommercial only ([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/))**. See `vendor/phonon/` for source and notices. All 107 [voices](https://huggingface.co/gradium/phonon-voices) are installed together: 15 British, 15 American, 12 English characters, 15 French, 13 German, 25 Spanish (Spain and Mexico) and 12 Brazilian Portuguese. Pick a voice matching the text language.
 
-`web/speech/voices.ts` groups the voices by locale and gender. Reuben is the default. Switching voices requires no further downloads and does not translate text. When upgrading from another model, refresh, close all reader tabs, then reopen online once.
+`web/speech/voices.ts` groups the voices by locale and gender. The initial voice follows the browser’s preferred languages and regional accents where available, falling back to Reuben. The reader saves only your explicit voice and playback speed choices in local storage, not article content or reading history. Switching voices requires no further downloads and does not translate text. When upgrading from another model, refresh, close all reader tabs, then reopen online once.
 
 Playback supports 0.8× to 4×. A separate worker runs Phonon’s actual tokenizer on each paragraph and splits above 160 tokens, preferring sentence, clause and word boundaries. The budget leaves room below the 240-token model window and its independent audio duration limit. Blixt returns PCM and attention-derived word timing estimates in one pass. We match normalized words to the visible spans and subtract trimmed leading padding. If the runtime omits timestamps we estimate them using audio energy and word length. No second model is needed. A worker encodes the passages in order as one MP3 for native playback and download. Until encoding completes, the reader retains losslessly compressed PCM clips in memory for retries. You can cancel generation or retry if it fails.
 
@@ -93,7 +93,7 @@ On CPU, cross-origin isolated workers benchmark the codec kernels with up to eig
 
 ## Checks
 
-To test first-time setup, close the other reader tabs, go online and open [`?reset=1`](http://localhost:8766/?reset=1) on the origin you want to reset. Confirm to remove the reader’s service worker, cached app, models and partial downloads. The reader reloads without the flag and waits for **Download**.
+To test first-time setup, close the other reader tabs, go online and open [`?reset=1`](http://localhost:8766/?reset=1) on the origin you want to reset. Confirm to remove the reader’s voice and speed preferences, service worker, cached app, models and partial downloads. The reader reloads without the flag and waits for **Download**.
 
 ```sh
 cargo test --locked

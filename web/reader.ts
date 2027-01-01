@@ -1,6 +1,7 @@
 import { loadArtwork } from "./article/artwork.ts";
 import { GenerationEstimate, remaining } from "./estimates.ts";
 import { Player } from "./player/player.ts";
+import { preference, savePreference } from "./preferences.ts";
 import * as reading from "./reading.ts";
 import { Narrator } from "./speech/generation.ts";
 import type { Article, Metadata, Passage } from "./types.ts";
@@ -178,15 +179,26 @@ options.onkeydown = (event) => {
   event.preventDefault();
   next.focus();
 };
-options.onclick = (event) => {
-  if (!(event.target instanceof Element)) return;
-  const choice = event.target.closest("button");
-  if (!choice) return;
+function selectSpeed(choice: HTMLButtonElement) {
   player.setRate(Number(choice.value));
   options.querySelector('[aria-pressed="true"]')!.ariaPressed = "false";
   choice.ariaPressed = "true";
   speed.textContent = choice.textContent;
   speed.ariaLabel = `Playback speed: ${choice.textContent}`;
+}
+
+const savedSpeed = preference("speed");
+const savedOption = Array.from(options.querySelectorAll("button")).find(
+  (option) => option.value === savedSpeed,
+);
+if (savedOption) selectSpeed(savedOption);
+
+options.onclick = (event) => {
+  if (!(event.target instanceof Element)) return;
+  const choice = event.target.closest("button");
+  if (!choice) return;
+  selectSpeed(choice);
+  savePreference("speed", choice.value);
   options.hidePopover();
 };
 retry.onclick = () => {

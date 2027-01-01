@@ -317,7 +317,7 @@ s-select {
   display: inline-flex;
   min-width: 9rem;
 }
-:focus-visible,
+:where(:focus-visible),
 #file:focus-visible ~ #choose-file,
 s-select::part(select):focus-visible {
   outline: var(--focus-ring-width) solid var(--focus-ring-color);
@@ -433,6 +433,7 @@ header .row {
 }
 article {
   padding-block: 2rem calc(11rem + var(--bottom));
+  /* A programmatic reading target, not an interactive control. */
   outline: none;
 }
 article h1 {

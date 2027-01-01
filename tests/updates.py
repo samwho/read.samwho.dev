@@ -68,7 +68,7 @@ class Origin(SimpleHTTPRequestHandler):
 
 def check(browser, server):
     origin = f"http://127.0.0.1:{server.server_port}/"
-    context = browser.new_context()
+    context = browser.new_context(locale="fr-CA")
     context.set_default_timeout(10000)
     page = context.new_page()
     page.goto(origin)
@@ -85,6 +85,7 @@ def check(browser, server):
         };
     }""")
     assert not any("?install=" in path or "/vendor/extractor/" in path for path in server.requests)
+    assert page.input_value("#voice select") == "Coralie"
     first_size = page.inner_text("#download")
     assert "PDF" not in page.inner_text("#download-prompt")
     page.click("#download")
@@ -140,10 +141,17 @@ def check(browser, server):
 
     draft.close()
     context.set_offline(False)
+    page.select_option("#voice select", "Tilly")
+    page.evaluate("""() => {
+        localStorage.setItem('read.speed', '2');
+        localStorage.setItem('unrelated', 'keep');
+    }""")
     page.once("dialog", lambda dialog: dialog.dismiss())
     page.goto(origin + "?reset=1")
     page.wait_for_function(ready)
     assert page.url == origin
+    assert page.input_value("#voice select") == "Tilly"
+    assert page.text_content("#speed") == "2×"
 
     page.evaluate("""async () => {
         const {packs} = await (await fetch('./vendor/packs.json')).json();
@@ -157,6 +165,9 @@ def check(browser, server):
     page.goto(origin + "?reset=1&seed=42", wait_until="commit")
     page.locator("#download").wait_for()
     assert page.url == origin + "?seed=42"
+    assert page.evaluate("Object.fromEntries(Object.entries(localStorage))") == {"unrelated": "keep"}
+    assert page.input_value("#voice select") == "Coralie"
+    assert page.text_content("#speed") == "1×"
     assert page.is_disabled("#url")
     assert page.inner_text("#download") == first_size
     assert "PDF" not in page.inner_text("#download-prompt")
@@ -173,6 +184,24 @@ def check(browser, server):
     assert page.reload().from_service_worker
     page.wait_for_function(ready)
     print("Cancelling reset keeps downloads; confirming restores first-time setup once.")
+
+    # Old options and unavailable storage must not prevent a cached launch.
+    page.evaluate("""() => {
+        localStorage.setItem('read.voice', 'Retired voice');
+        localStorage.setItem('read.speed', '99');
+    }""")
+    page.reload()
+    page.wait_for_function(ready)
+    assert page.input_value("#voice select") == "Coralie"
+    assert page.text_content("#speed") == "1×"
+    page.add_init_script("""Object.defineProperty(window, 'localStorage', {
+        get() { throw new DOMException('Blocked', 'SecurityError'); }
+    })""")
+    page.reload()
+    page.wait_for_function(ready)
+    page.select_option("#voice select", "Maeve")
+    assert page.input_value("#voice select") == "Maeve"
+    print("Unavailable preferences fall back to browser language and normal speed.")
 
 
 if __name__ == "__main__":
