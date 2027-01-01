@@ -87,6 +87,31 @@
             </s-button>
           </div>
         </form>
+        <section id="sharing" aria-label="Read articles from other apps">
+          <div>
+            <a id="shortcut" href="https://www.icloud.com/shortcuts/e6dbaf5b4fa54ee8af8f61d21e263851">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 15V2m-4 4 4-4 4 4M7 10H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-2"/>
+              </svg>
+              Get Shortcut
+            </a>
+            <p>On iPhone or iPad, open an article and choose <strong>Share → Read Aloud</strong>.</p>
+          </div>
+          <div>
+            <a id="bookmark" draggable="true" aria-describedby="bookmark-help">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-5Z"/>
+              </svg>
+              Read aloud
+            </a>
+            <p id="bookmark-help">
+              Drag this bookmarklet to your bookmarks bar or
+              <button id="copy-bookmark" type="button">copy its URL</button>.
+            </p>
+            <span id="bookmark-feedback" role="status"></span>
+            <code id="bookmark-code" hidden></code>
+          </div>
+        </section>
       </section>
       <section id="reader" hidden>
         <header>

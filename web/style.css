@@ -77,6 +77,7 @@ h1 {
   text-wrap: pretty;
 }
 form,
+#sharing,
 .download-slot {
   max-width: 36rem;
   margin-inline: auto;
@@ -137,6 +138,64 @@ textarea {
   justify-content: center;
   margin-top: 1.5rem;
   gap: var(--space-3);
+}
+#sharing {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+  gap: 1.5rem;
+  margin-block-start: 2rem;
+  padding-block-start: 1.5rem;
+  border-top: 1px solid var(--line);
+  color: var(--secondary);
+  font-size: var(--font-size-small);
+}
+#sharing a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding-inline: 1rem;
+  min-height: var(--control-min-height-large);
+  border-radius: var(--radius-control);
+  font-size: var(--type-ui-size);
+  font-weight: 600;
+  text-decoration: none;
+}
+#sharing p {
+  margin: 0.625rem auto 0;
+  max-width: 16rem;
+  text-wrap: balance;
+}
+#shortcut {
+  background: var(--ink);
+  color: var(--paper);
+}
+#shortcut:hover {
+  background: var(--secondary);
+}
+#bookmark {
+  border: 1px solid var(--line);
+  color: var(--ink);
+  cursor: grab;
+}
+#bookmark:hover {
+  background: var(--color-action-ghost-background-hover);
+}
+#copy-bookmark {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  cursor: pointer;
+}
+#bookmark-code {
+  display: block;
+  margin-block-start: 0.5rem;
+  text-align: start;
+  user-select: all;
 }
 s-select {
   min-height: var(--control-min-height-large);

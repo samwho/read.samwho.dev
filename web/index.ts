@@ -1,4 +1,4 @@
-export {};
+import "./bookmark.ts";
 declare const __APP_URL__: string;
 
 // Give feedback even if the app's own modules are slow or unreachable.

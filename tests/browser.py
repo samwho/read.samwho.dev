@@ -501,9 +501,20 @@ def check(browser, profile):
 
         # Run the actual bookmarklet against an article. Simulate a browser
         # refusing autoplay, then require a real click to resume the same clip.
-        page.goto(URL + "share.html")
+        page.goto(URL)
+        assert page.get_attribute("#shortcut", "href") == (
+            "https://www.icloud.com/shortcuts/e6dbaf5b4fa54ee8af8f61d21e263851"
+        )
+        assert page.locator("#bookmark").evaluate("a => a.draggable")
         bookmark = page.get_attribute("#bookmark", "href")
         assert bookmark.startswith("javascript:")
+        page.evaluate("() => { navigator.clipboard.writeText = async value => { window.copied = value } }")
+        page.click("#copy-bookmark")
+        assert page.evaluate("window.copied") == bookmark
+        page.evaluate("() => { navigator.clipboard.writeText = async () => { throw new Error('Blocked') } }")
+        page.click("#bookmark")
+        assert page.url == URL and page.is_visible("#bookmark-code")
+        assert page.inner_text("#bookmark-code") == bookmark
         page.add_init_script("""
             window.Audio = class extends Audio {
                 constructor() { super(); window.clip = this; }

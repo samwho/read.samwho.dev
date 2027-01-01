@@ -77,19 +77,17 @@ for (const name of ["controls", "style"]) {
 }
 
 // Keep the loading and retry UI inline so it works even when the app fails to load.
-for (const page of ["index", "share"]) {
-  const [script] = await compile([`web/${page}.ts`], {
-    define: { __APP_URL__: JSON.stringify(`./${basename(app.path)}`) },
-    external: ["./app-*"],
-  });
-  const code = await script.text();
-  let html = readFileSync(`web/${page}.html`, "utf8");
-  for (const [path, versioned] of styles) html = html.replace(`./${path}`, `./${versioned}`);
-  writeFileSync(
-    `public/${page}.html`,
-    html.replace("<!-- script -->", () => `<script type="module">${code}</script>`),
-  );
-}
+const [script] = await compile(["web/index.ts"], {
+  define: { __APP_URL__: JSON.stringify(`./${basename(app.path)}`) },
+  external: ["./app-*"],
+});
+const code = await script.text();
+let html = readFileSync("web/index.html", "utf8");
+for (const [path, versioned] of styles) html = html.replace(`./${path}`, `./${versioned}`);
+writeFileSync(
+  "public/index.html",
+  html.replace("<!-- script -->", () => `<script type="module">${code}</script>`),
+);
 
 execFileSync(
   "wasm-pack",

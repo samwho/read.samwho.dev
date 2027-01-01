@@ -19,12 +19,12 @@ async function precache(cache: Cache, files: Shell["files"]) {
       if (saved?.url === versioned) return cache.put(url(path), saved);
       const response = await fetch(versioned, { cache: "no-store" });
       if (!response.ok) throw new Error(`Couldn’t cache ${path}`);
-      if (path.endsWith(".html")) {
+      if (path === "index.html") {
         // Cloudflare injects a per-request script into HTML. Check the asset
         // references instead of expecting the origin's exact bytes here.
         const html = await response.clone().text();
         for (const [asset] of files) {
-          if (asset.endsWith(".css") || (path === "index.html" && asset.startsWith("app-"))) {
+          if (asset.endsWith(".css") || asset.startsWith("app-")) {
             if (!html.includes(`./${asset}`)) throw new Error(`Missing ${asset} in ${path}`);
           }
         }
