@@ -1,3 +1,4 @@
+// Modified for read.samwho.dev: Pass the sampling temperature to the model.
 // Phonon on a backend (graph.ts). The LM (lm.ts) makes one 80 ms latent per step with no round
 // trip to the engine, so many steps go out in one submit, and the codec (codec.ts) turns latents
 // into audio in chunks as soon as they exist: small chunks first, for the first sound, then 8

@@ -1,3 +1,4 @@
+// Modified for read.samwho.dev: Read only files verified by the reader’s offline installer.
 // Reader adapter: only read assets verified by the installer. Resolve the
 // upstream filenames against the service worker's offline pack, not the Hub.
 export async function cached(source: string) {

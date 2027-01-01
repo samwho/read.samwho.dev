@@ -1,3 +1,4 @@
+// Modified for read.samwho.dev: Measure active CPU threads.
 // The CPU backend's worker (dist/phonon-cpu.js), in one of two roles. The engine's worker loads
 // the module, lays out its memory (cpu.ts) and runs the engine (engine.ts) on it, as the page
 // asks (remote.ts). With shared memory it also starts pool workers, more copies of this file,

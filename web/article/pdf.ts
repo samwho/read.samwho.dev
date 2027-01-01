@@ -38,7 +38,7 @@ export async function extractPdf(bytes: Uint8Array<ArrayBuffer>, report: Report)
   report("Opening PDF…");
   const pdfjs = await import("./vendor/pdf/pdf.min.mjs");
   pdfjs.GlobalWorkerOptions.workerSrc = "./vendor/pdf/pdf.worker.min.mjs";
-  const task = pdfjs.getDocument({ data: bytes, isEvalSupported: false, maxImageSize: 16000000 });
+  const task = pdfjs.getDocument({ data: bytes, maxImageSize: 16000000 });
   const worker = new Worker("./layout.js", { type: "module" });
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = layoutSize;

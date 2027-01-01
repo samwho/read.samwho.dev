@@ -1,3 +1,4 @@
+// Modified for read.samwho.dev: Measure active CPU threads.
 // The CPU backend (graph.ts): every buffer is a range of one WebAssembly memory, and every op a
 // descriptor of u32 words in it that the module (cpu/) reads, written once when the graph is
 // built. A submit runs its ops in one call into the module. With shared memory, pool threads in

@@ -1,3 +1,4 @@
+// Modified for read.samwho.dev: Accept a sampling temperature.
 // Phonon in the browser on WebGPU: load a model once, then speak text in any
 // voice of Gradium's catalog in the model's languages, with the time of every
 // word. The model's files (files.ts) stay in the browser's cache once downloaded.

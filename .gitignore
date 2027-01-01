@@ -3,6 +3,13 @@
 /public/
 /storage/
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.DS_Store
 /extractor/target/
 /node_modules/
 __pycache__/

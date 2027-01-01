@@ -135,6 +135,21 @@ def check(browser, server):
     assert page.reload().from_service_worker
     page.wait_for_function(ready)
     assert page.title().startswith("Release 2:")
+    notices = page.evaluate("async () => (await fetch('./third-party.txt')).text()")
+    assert "GNU LESSER GENERAL PUBLIC LICENSE" in notices
+    assert "Mozilla Public License Version 2.0" in notices
+    assert "Copyright 2026 Blixt" in notices
+    # The unbundled LGPL encoder must still load from the shell when offline.
+    assert page.evaluate("""() => new Promise((resolve, reject) => {
+        const worker = new Worker('./mp3.js', {type: 'module'});
+        worker.onerror = event => reject(new Error(event.message));
+        worker.onmessage = ({data}) => {
+            worker.terminate();
+            if (data.error) reject(new Error(data.error));
+            else resolve(data.bytes.byteLength > 0);
+        };
+        worker.postMessage({blob: new Blob([new Int16Array(2400)]), last: true});
+    })""")
     print(
         "Failed update recovery, open-tab upgrade, saved draft, model reuse and offline restart OK."
     )

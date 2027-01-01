@@ -1,6 +1,8 @@
 // Build the application and runtimes only. Model weights go directly from
 // pinned Hugging Face revisions to the browser, never through this server.
 import { execFileSync } from "node:child_process";
+import { homedir } from "node:os";
+import { writeNotices } from "./scripts/notices.ts";
 import type { Chunk, Inventory, Pack, Shell } from "./web/offline/packs.ts";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
@@ -67,9 +69,24 @@ await compile(
     "web/speech/workers/speech.ts",
     "web/speech/workers/split.ts",
   ],
-  { outdir: "public", naming: "[name].js" },
+  {
+    outdir: "public",
+    naming: "[name].js",
+    // Keep the LGPL encoder replaceable instead of bundling it into mp3.js.
+    plugins: [
+      {
+        name: "external-lamejs",
+        setup(build) {
+          build.onResolve({ filter: /^@breezystack\/lamejs$/ }, () => ({
+            path: "./lamejs.js",
+            external: true,
+          }));
+        },
+      },
+    ],
+  },
 );
-copyFileSync("node_modules/@breezystack/lamejs/LICENSE", "public/lamejs-LICENSE");
+copyFileSync("node_modules/@breezystack/lamejs/dist/lamejs.js", "public/lamejs.js");
 
 // The first load and hard refreshes can bypass the service worker. Give
 // stylesheets and the favicon a fresh URL whenever their contents change.
@@ -94,6 +111,16 @@ writeFileSync(
   html.replace("<!-- script -->", () => `<script type="module">${code}</script>`),
 );
 
+// Rust panic locations can otherwise include the build machine's home directory.
+const cargoHome = resolve(process.env.CARGO_HOME || resolve(homedir(), ".cargo"));
+const flags =
+  process.env.CARGO_ENCODED_RUSTFLAGS?.split("\x1f") ??
+  process.env.RUSTFLAGS?.split(/\s+/).filter(Boolean) ??
+  [];
+flags.push(
+  `--remap-path-prefix=${cargoHome}=/cargo`,
+  `--remap-path-prefix=${resolve(".")}=/reader`,
+);
 execFileSync(
   "wasm-pack",
   [
@@ -112,7 +139,14 @@ execFileSync(
     "-j2",
   ],
   // Cloud keeps target/ out of the runtime image, including the WASM build tree.
-  { stdio: "inherit", env: { ...process.env, CARGO_TARGET_DIR: resolve("target") } },
+  {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      CARGO_TARGET_DIR: resolve("target"),
+      CARGO_ENCODED_RUSTFLAGS: flags.join("\x1f"),
+    },
+  },
 );
 
 mkdirSync("public/vendor/audio");
@@ -139,6 +173,8 @@ for (const file of [
   "ort-wasm-simd-threaded.wasm",
 ])
   copyFileSync("node_modules/onnxruntime-web/dist/" + file, "public/vendor/pdf/" + file);
+// Keep the notices available offline with the exact release they describe.
+writeNotices();
 // Separate content hashes keep reader updates from invalidating 200 MB of models.
 const assets = readdirSync("public", { recursive: true, encoding: "utf8" })
   .filter((path) => statSync("public/" + path).isFile() && !path.includes("LICENSE"))

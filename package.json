@@ -1,6 +1,7 @@
 {
   "name": "read.samwho.dev",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "packageManager": "bun@1.4.4",
   "scripts": {
@@ -15,12 +16,18 @@
     "typescript": "6.0.3",
     "wasm-pack": "0.15.2"
   },
+  "patchedDependencies": {
+    "wasm-pack@0.15.2": "patches/wasm-pack@0.15.2.patch"
+  },
+  "overrides": {
+    "tar": "8.2.4"
+  },
   "trustedDependencies": [
     "wasm-pack"
   ],
   "dependencies": {
     "@breezystack/lamejs": "1.2.7",
     "onnxruntime-web": "1.24.3",
-    "pdfjs-dist": "5.6.205"
+    "pdfjs-dist": "6.5.438"
   }
 }

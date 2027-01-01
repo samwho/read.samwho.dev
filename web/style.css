@@ -271,6 +271,14 @@ textarea {
   max-width: 16rem;
   text-wrap: balance;
 }
+#licences {
+  margin: 1.5rem 0 0;
+  font-size: var(--font-size-small);
+}
+#licences a {
+  color: var(--secondary);
+  text-underline-offset: 0.15em;
+}
 #shortcut {
   background: var(--ink);
   color: var(--paper);

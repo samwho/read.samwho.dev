@@ -1,3 +1,4 @@
+// Modified for read.samwho.dev: Use the updated Gradium voice catalogue.
 // Where Phonon's files come from: Hugging Face repositories at pinned
 // revisions, so a cached file never meets a changed one. The browser keeps
 // them in one cache once downloaded (index.ts). The weights come converted

@@ -1,3 +1,4 @@
+// Modified for read.samwho.dev: Pass the sampling temperature to the worker.
 // The page's side of the CPU backend: an engine (engine.ts Engine) whose work runs in a worker
 // (cpu-worker.ts), so speech never blocks the page. The worker's code and module load only when
 // a page uses the CPU.

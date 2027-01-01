@@ -1,0 +1,15 @@
+diff --git a/binary.js b/binary.js
+--- a/binary.js
++++ b/binary.js
+@@ -70,9 +70,5 @@
+ const downloadAndExtract = async (url, installDirectory) => {
+   const stream = await httpsGetFollow(url);
+-  await new Promise((resolve, reject) => {
+-    stream
+-      .pipe(tar.x({ strip: 1, C: installDirectory }))
+-      .on("finish", resolve)
+-      .on("error", reject);
+-  });
++  // read.samwho.dev: tar 8 takes an async iterable, not a Node writable stream.
++  await tar.extract({ input: stream, strip: 1, cwd: installDirectory });
+ };

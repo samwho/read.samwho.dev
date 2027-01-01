@@ -1,3 +1,4 @@
+// Modified for read.samwho.dev: Keep only the multilingual 40M model.
 import { hubFile, type ModelFiles as Checkpoint, type Align } from "./catalog";
 export type { Align } from "./catalog";
 export { CATALOG_URL, voiceUrl, MODEL_CACHE } from "./catalog";
