@@ -322,6 +322,43 @@ test("pasted text stays local, including embedded URLs", async () => {
   assert.equal(fetch.length, 0);
 });
 
+test("local HTML uses the extractor without a page URL or network artwork", async () => {
+  const requests = recordFetch(() => {
+    throw new Error("unexpected request");
+  });
+  const file = new File(["<article>A story.</article>"], "A walk.HTM");
+  stub(
+    "Worker",
+    class {
+      onmessage!: (event: { data: unknown }) => void;
+      postMessage({ bytes, url }: { bytes: Uint8Array; url?: string }) {
+        assert.equal(url, undefined);
+        assert.equal(new TextDecoder().decode(bytes), "<article>A story.</article>");
+        this.onmessage({ data: { author: "Sam", text: "A story.", icons: ["/icon.png"] } });
+      }
+      terminate() {}
+    },
+  );
+  assert.deepEqual(await importArticle({ file }), {
+    title: "A walk",
+    author: "Sam",
+    text: "A story.",
+  });
+  await assert.rejects(importArticle({ file, url: "https://example.org" }), /choose one/i);
+  await assert.rejects(importArticle({ file, text: "also pasted" }), /choose one/i);
+  assert.equal(requests.length, 0);
+});
+
+test("local files use the same PDF signature check and size limit as links", async () => {
+  const pdf = new File(["%PDF-1.7"], "document.html", { type: "text/html" });
+  assert.equal((await readDocument(pdf)).pdf, true);
+  const invalid = new File(["not a PDF"], "document.pdf", { type: "application/pdf" });
+  await assert.rejects(importArticle({ file: invalid }), /HTML or PDF/);
+  const large = new File([], "large.html");
+  Object.defineProperty(large, "size", { value: 100 * 1024 * 1024 + 1 });
+  await assert.rejects(importArticle({ file: large }), /100 MiB/);
+});
+
 test("the URL field defaults to HTTPS and respects an explicit HTTP scheme", async () => {
   const requests = recordFetch(async () => new Response("not HTML"));
   for (const [input, expected] of [

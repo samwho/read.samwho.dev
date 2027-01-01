@@ -1,6 +1,8 @@
 # read.samwho.dev
 
-Enter a link in **Article URL** or paste text in the separate text box, then choose a voice (default: Reuben), and press **Read aloud**. Speech and word highlighting run on the device. **New article** and reload discard the current article. There is no account, article library, upload endpoint or inference API.
+Enter an **Article URL**, choose an **HTML or PDF file**, or paste text. Choose a voice (default: Reuben) and press **Read aloud**. Speech and word highlighting run on the device. **New article** and reload discard the current article. There is no account, article library, upload endpoint or inference API.
+
+Local files stay on your device. They skip the article and icon requests and use the same extraction and size limits as links. HTML files work offline after initial setup. For PDFs, open one while online first to install the PDF tools.
 
 ## How links work
 

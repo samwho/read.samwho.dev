@@ -18,6 +18,8 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 const setup = $("setup");
 const form = $<HTMLFormElement>("input");
 const url = $<HTMLInputElement>("url");
+const file = $<HTMLInputElement>("file");
+const clearFile = $<Button>("clear-file");
 const submit = $<Button>("submit");
 const voice = $<Select>("voice");
 const source = $<HTMLTextAreaElement>("source");
@@ -168,7 +170,7 @@ async function prepare() {
     voice.value = player.voice;
     await installPacks(packs, task.download, task.report);
     task.finish();
-    for (const field of [url, source, voice, submit]) field.removeAttribute("disabled");
+    for (const field of [url, file, source, voice, submit]) field.removeAttribute("disabled");
     if (pendingShare && url.value === pendingShare.url && source.value === pendingShare.text)
       form.requestSubmit();
     pendingShare = null;
@@ -267,8 +269,20 @@ async function split(text: string) {
   }
 }
 
+function showFile() {
+  const selected = file.files?.[0];
+  $("file-prompt").classList.toggle("sr", !!selected);
+  $("file-name").textContent = selected?.name ?? "";
+  clearFile.hidden = !selected;
+}
+
+function resetInput() {
+  source.value = file.value = url.value = "";
+  showFile();
+}
+
 function read(article: Article, parts: Passage[]) {
-  source.value = url.value = "";
+  resetInput();
   $("home").hidden = true;
   $("reader").hidden = false;
   $("toolbar").append(voice);
@@ -313,7 +327,7 @@ generation.oncancel = (event) => {
 };
 window.addEventListener("pagehide", () => {
   pendingShare = null;
-  source.value = url.value = "";
+  resetInput();
   if (!$("reader").hidden) closeArticle();
 });
 
@@ -328,20 +342,15 @@ source.onkeydown = (event) => {
 };
 function clearError() {
   $("error").textContent = "";
-  url.removeAttribute("aria-invalid");
-  source.removeAttribute("aria-invalid");
+  for (const field of [url, file, source]) field.removeAttribute("aria-invalid");
 }
+function hasDraft() {
+  return url.value || file.value || source.value;
+}
+
 let updatePending = false;
 function reloadIfIdle() {
-  if (
-    !updatePending ||
-    $("home").hidden ||
-    url.value ||
-    source.value ||
-    submit.loading ||
-    pendingShare
-  )
-    return;
+  if (!updatePending || $("home").hidden || hasDraft() || submit.loading || pendingShare) return;
   updatePending = false;
   location.reload();
 }
@@ -369,6 +378,12 @@ if (navigator.serviceWorker) {
   });
 }
 
+clearFile.onclick = () => {
+  file.value = "";
+  file.dispatchEvent(new Event("input", { bubbles: true }));
+  file.focus();
+};
+file.oninput = showFile;
 form.oninput = () => {
   reloadIfIdle();
   clearError();
@@ -380,7 +395,7 @@ form.onsubmit = async (event) => {
   player.preparePlayback();
   clearError();
   submit.loading = true;
-  voice.disabled = true;
+  voice.disabled = file.disabled = clearFile.disabled = true;
   source.readOnly = url.readOnly = true;
   const task = loading();
   let installError: unknown;
@@ -394,7 +409,7 @@ form.onsubmit = async (event) => {
   }
   try {
     const article = await importArticle(
-      { url: url.value, text: source.value },
+      { url: url.value, file: file.files?.[0], text: source.value },
       task.report,
       preparePdf,
     );
@@ -403,13 +418,14 @@ form.onsubmit = async (event) => {
   } catch (error) {
     if (installError) return;
     $("error").textContent = error instanceof Error ? error.message : String(error);
-    const field = url.value.trim() || !source.value.trim() ? url : source;
+    file.disabled = false;
+    const field = file.value ? file : source.value.trim() && !url.value.trim() ? source : url;
     field.setAttribute("aria-invalid", "true");
     field.focus();
   } finally {
     task.finish(installError, () => form.requestSubmit());
     submit.loading = false;
-    voice.disabled = false;
+    voice.disabled = file.disabled = clearFile.disabled = false;
     source.readOnly = url.readOnly = false;
   }
 };
@@ -420,8 +436,7 @@ function receiveShare() {
   const hash = location.hash;
   if (!/^#(url|text|share-error)=/.test(hash)) return;
   history.replaceState(history.state, "", location.pathname + location.search);
-  if (window !== window.top || $("home").hidden || submit.loading || url.value || source.value)
-    return;
+  if (window !== window.top || $("home").hidden || submit.loading || hasDraft()) return;
   try {
     const input = sharedInput(hash);
     url.value = input.url;

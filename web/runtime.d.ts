@@ -9,7 +9,7 @@ declare module "*/vendor/audio/phonon.js" {
 }
 declare module "*/vendor/extractor/article.js" {
   export default function init(): Promise<unknown>;
-  export function extract(html: string, url: string): string;
+  export function extract(html: string, url?: string): string;
 }
 declare module "*/vendor/pdf/pdf.min.mjs" {
   export const getDocument: typeof import("pdfjs-dist").getDocument;

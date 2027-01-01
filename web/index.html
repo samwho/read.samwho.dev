@@ -61,6 +61,29 @@
             />
           </s-input>
           <div class="separator">or</div>
+          <div class="row" id="file-picker">
+            <input
+              class="sr"
+              type="file"
+              id="file"
+              disabled
+              accept=".html,.htm,.xhtml,.pdf,text/html,application/xhtml+xml,application/pdf"
+              aria-describedby="error"
+            />
+            <div id="file-field">
+              <label for="file">
+                <span id="file-prompt">HTML or PDF file</span>
+                <span id="file-name" aria-hidden="true"></span>
+              </label>
+              <s-button id="clear-file" type="button" appearance="ghost" size="sm" label="Clear file" hidden>
+                <svg slot="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6 6 18" />
+                </svg>
+              </s-button>
+            </div>
+            <label for="file" id="choose-file">Choose file</label>
+          </div>
+          <div class="separator">or</div>
           <label class="sr" for="source">Text to read</label>
           <s-input>
             <textarea

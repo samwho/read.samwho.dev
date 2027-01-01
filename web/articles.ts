@@ -15,10 +15,17 @@ const limit = 100 * 1024 * 1024;
 const tooLarge = "Document is larger than 100 MiB.";
 const unsupported = "This link isn’t an HTML page or PDF.";
 
-async function loadUrl(target: URL, report: Report, preparePdf: PreparePdf) {
+async function loadUrl(url: string, report: Report) {
+  // Infer HTTPS only for a bare domain, not relative paths or other schemes.
+  const address = url.replace(/^\/\//, "");
+  if (/^[^/:?#\s]+\.[^/:?#\s]+/.test(address)) url = "https://" + address;
+  if (!/^https?:\/\/\S+$/i.test(url) || !URL.canParse(url)) {
+    throw new Error("Enter a valid URL, like samwho.dev/memory-allocation.");
+  }
+  const target = new URL(url);
   if (!["http:", "https:"].includes(target.protocol) || target.username || target.password)
     throw new Error("Use a public HTTP or HTTPS link without credentials.");
-  const offlineMessage = "Links need a connection. You can still paste the text offline.";
+  const offlineMessage = "Links need a connection. Open a file or paste text to read offline.";
   if (offline()) throw new Error(offlineMessage);
   target.hash = "";
   report("Fetching the article in your browser…");
@@ -41,17 +48,8 @@ async function loadUrl(target: URL, report: Report, preparePdf: PreparePdf) {
     response = await fetchArticle(target, report);
     relay = true;
   }
-  const { bytes, pdf } = await readDocument(response);
   const page = !relay && response.url ? new URL(response.url) : target;
-  let result: ExtractedArticle;
-  if (pdf) {
-    await preparePdf();
-    result = await extractPdf(bytes, report);
-  } else {
-    report("Extracting the article text…");
-    result = await parse(bytes, page.href);
-  }
-  return { ...result, icons: { urls: siteIcons(page, result.icons), relay } };
+  return { document: response, page, relay, fallbackTitle: target.hostname };
 }
 
 // Never follow arbitrary third-party artwork links or forward the article's
@@ -134,28 +132,35 @@ async function fetchArticle(target: URL, report: Report) {
   );
 }
 
-export async function readDocument(response: Response) {
-  if (!response.body) throw new Error(unsupported);
-  if (Number(response.headers.get("content-length")) > limit) {
-    await response.body.cancel();
+export async function readDocument(input: Response | File) {
+  const local = input instanceof File;
+  const body = local ? input.stream() : input.body;
+  const invalid = local ? "Choose an HTML or PDF file." : unsupported;
+  if (!body) throw new Error(invalid);
+  const size = local ? input.size : Number(input.headers.get("content-length"));
+  if (size > limit) {
+    await body.cancel();
     throw new Error(tooLarge);
   }
-  const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  const type = local ? input.type : input.headers.get("content-type");
+  const mime = type?.split(";")[0].trim().toLowerCase();
   const html =
     mime === "text/html" ||
     mime === "application/xhtml+xml" ||
-    response.headers.get("x-article-type") === "html";
+    (local ? /\.x?html?$/i.test(input.name) : input.headers.get("x-article-type") === "html");
   // Check the signature even for extensionless or mislabelled downloads.
   const signature = new TextEncoder().encode("%PDF-");
   let length = 0,
     pdf = true;
-  const checked = response.body.pipeThrough(
+  const checked = body.pipeThrough(
     new TransformStream({
       transform(chunk, controller) {
         if (length + chunk.length > limit) throw new Error(tooLarge);
         for (let i = 0; length + i < signature.length && i < chunk.length; i++)
           if (chunk[i] !== signature[length + i]) pdf = false;
-        if (!pdf && !html) throw new Error(unsupported);
+        // Stop early, but report the type error below: Response.arrayBuffer()
+        // can replace stream errors with a generic TypeError.
+        if (!pdf && !html) return controller.terminate();
         length += chunk.length;
         controller.enqueue(chunk);
       },
@@ -165,16 +170,16 @@ export async function readDocument(response: Response) {
   try {
     bytes = new Uint8Array(await new Response(checked).arrayBuffer());
   } catch (error) {
-    if (error instanceof Error && (error.message === tooLarge || error.message === unsupported))
-      throw error;
+    if (error instanceof Error && error.message === tooLarge) throw error;
+    if (local) throw new Error("Couldn’t read the file. Choose it again.", { cause: error });
     throw new Error("Download interrupted or larger than 100 MiB. Try again.", { cause: error });
   }
   pdf &&= length >= signature.length;
-  if (!pdf && !html) throw new Error(unsupported);
+  if (!pdf && !html) throw new Error(invalid);
   return { bytes, pdf };
 }
 
-function parse(bytes: Uint8Array<ArrayBuffer>, url: string) {
+function parse(bytes: Uint8Array<ArrayBuffer>, url?: string) {
   const worker = new Worker("./extract.js", { type: "module" });
   let timer: ReturnType<typeof setTimeout>;
   return new Promise<ExtractedArticle>((resolve, reject) => {
@@ -194,42 +199,52 @@ function parse(bytes: Uint8Array<ArrayBuffer>, url: string) {
 }
 
 export async function importArticle(
-  { url = "", text = "" },
+  { url = "", file, text = "" }: { url?: string; file?: File; text?: string },
   report: Report = () => {},
   preparePdf: PreparePdf = () => {},
 ): Promise<Article> {
   url = url.trim();
   text = text.trim();
-  if (!url && !text) throw new Error("Enter an article URL or paste some text.");
-  if (url && text) throw new Error("Choose one: clear the URL or the pasted text.");
+  if (!url && !file && !text)
+    throw new Error("Enter an article URL, choose an HTML or PDF file, or paste some text.");
+  if ([url, file, text].filter(Boolean).length > 1)
+    throw new Error("Choose one: an article URL, a file, or pasted text.");
   if (text.length > 100000) throw new Error("Please keep articles under 100,000 characters.");
 
-  let title = "";
-  let author: string | undefined;
-  let icons: Article["icons"];
-  if (url) {
-    // Infer HTTPS only for a bare domain, not relative paths or other schemes.
-    const address = url.replace(/^\/\//, "");
-    if (/^[^/:?#\s]+\.[^/:?#\s]+/.test(address)) url = "https://" + address;
-    if (!/^https?:\/\/\S+$/i.test(url) || !URL.canParse(url)) {
-      throw new Error("Enter a valid URL, like samwho.dev/memory-allocation.");
+  const article: Article = { title: "", text };
+  if (file || url) {
+    if (file) report("Reading the file…");
+    const source = file
+      ? {
+          document: file,
+          page: undefined,
+          fallbackTitle: file.name.replace(/\.(?:x?html?|pdf)$/i, ""),
+        }
+      : await loadUrl(url, report);
+    const { bytes, pdf } = await readDocument(source.document);
+    let result: ExtractedArticle;
+    if (pdf) {
+      await preparePdf();
+      result = await extractPdf(bytes, report);
+    } else {
+      report("Extracting the article text…");
+      result = await parse(bytes, source.page?.href);
     }
-    const target = new URL(url);
-    const result = await loadUrl(target, report, preparePdf);
-    title = result.title?.trim().slice(0, 250) || target.hostname;
-    author = result.author?.trim().slice(0, 250);
-    icons = result.icons;
-    text = result.text;
+    article.title = (result.title?.trim() || source.fallbackTitle).slice(0, 250);
+    article.author = result.author?.trim().slice(0, 250);
+    if (source.page)
+      article.icons = { urls: siteIcons(source.page, result.icons), relay: source.relay };
+    article.text = result.text;
   }
-  text = text
+  article.text = article.text
     .split(/\n\s*\n/)
     .map((p) => p.replace(/\s+/g, " ").trim())
     .filter(Boolean)
     .join("\n\n");
-  if (!/[\p{L}\p{N}]/u.test(text))
+  if (!/[\p{L}\p{N}]/u.test(article.text))
     throw new Error("No readable text found. Try pasting the article.");
-  if (text.length > 100000) throw new Error("Please keep articles under 100,000 characters.");
-  return icons ? { title, author, text, icons } : { title, text };
+  if (article.text.length > 100000) throw new Error("Please keep articles under 100,000 characters.");
+  return article;
 }
 
 // Leave headroom below Phonon's 240-token ceiling: very long utterances

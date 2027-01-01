@@ -134,10 +134,10 @@ def check(browser, profile):
             page.goto(URL)
         assert page.input_value("#url") == page.input_value("#source") == ""
         assert page.text_content("#copy") == ""
-        assert page.locator("input[type=file]").count() == 0
+        assert not page.input_value("#file") and page.is_hidden("#clear-file")
         return ctx, page
 
-    fields = ("#url", "#source", "#voice select", "#submit button")
+    fields = ("#url", "#file", "#source", "#voice select", "#submit button")
 
     def wait_ready(page, *, cached=False):
         page.wait_for_function(
@@ -377,6 +377,16 @@ def check(browser, profile):
         page.click("#submit")
         assert "Choose one" in page.inner_text("#error")
         page.fill("#source", "")
+        with page.expect_file_chooser() as picker:
+            page.click("#choose-file")
+        picker.value.set_files(
+            {"name": "walk.html", "mimeType": "text/html", "buffer": HTML.encode()}
+        )
+        assert page.inner_text("#file-name") == "walk.html"
+        page.click("#submit")
+        assert "Choose one" in page.inner_text("#error")
+        page.click("#clear-file")
+        assert not page.input_value("#file") and page.is_hidden("#error")
         page.press("#url", "Enter")
         page.locator("#reader").wait_for()
         assert page.text_content("#title") == "An afternoon walk"
@@ -459,6 +469,29 @@ def check(browser, profile):
         page.click("#back")
         check_storage(page)
         print("Extensionless PDF, on-demand layout model and local text extraction OK.")
+
+        ctx.set_offline(True)
+        page.set_input_files(
+            "#file", {"name": "invalid.pdf", "mimeType": "application/pdf", "buffer": b"not a PDF"}
+        )
+        page.click("#submit")
+        page.locator("#error").wait_for()
+        assert "HTML or PDF" in page.inner_text("#error")
+        assert page.evaluate("document.activeElement.id") == "file"
+        for name, mime, data in [
+            ("walk.html", "text/html", HTML.encode()),
+            ("walk.pdf", "application/pdf", pdf),
+        ]:
+            page.set_input_files("#file", {"name": name, "mimeType": mime, "buffer": data})
+            page.click("#submit")
+            page.locator("#generation:modal, #error:visible").wait_for()
+            assert page.is_visible("#reader"), page.inner_text("#error")
+            assert TEXT in page.inner_text("#copy")
+            page.click("#cancel-generation")
+            assert not page.input_value("#file") and page.is_hidden("#clear-file")
+        ctx.set_offline(False)
+        check_storage(page)
+        print("Local HTML and PDF files reach audio generation offline.")
 
         endpoint = URL + "article"
         origin = URL.rstrip("/")

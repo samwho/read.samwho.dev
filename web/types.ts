@@ -23,7 +23,7 @@ export interface ExtractedArticle {
   text: string;
 }
 
-export type ExtractRequest = { bytes: Uint8Array<ArrayBuffer>; url: string };
+export type ExtractRequest = { bytes: Uint8Array<ArrayBuffer>; url?: string };
 export type WorkerResult<T> = T | { error: string };
 export type ExtractResult = WorkerResult<ExtractedArticle>;
 export type LayoutResult = WorkerResult<{ boxes: Float32Array }>;
