@@ -24,7 +24,15 @@ test("voice selection prioritises a saved voice, then browser languages and regi
 });
 
 test("a GPU error retries on CPU and an encoder retry reuses completed speech", async () => {
-  stub("location", { search: "" });
+  await checkSpeechRetry("", [false, true]);
+});
+
+test("the CPU override skips the GPU attempt from the first passage", async () => {
+  await checkSpeechRetry("?seed=42&backend=cpu", [true]);
+});
+
+async function checkSpeechRetry(search: string, expectedCpuOnly: boolean[]) {
+  stub("location", { search });
   const requests: SpeechRequest[] = [];
   let encodes = 0;
   stub(
@@ -74,11 +82,11 @@ test("a GPU error retries on CPU and an encoder retry reuses completed speech", 
   assert.equal(file.type, "audio/mpeg");
   assert.deepEqual(
     requests.map((request) => request.cpuOnly),
-    [false, true],
+    expectedCpuOnly,
   );
   assert.equal(encodes, 2);
   assert.deepEqual(timings, [0.1]);
-});
+}
 
 test("sampling overrides preserve defaults, zero and unsigned seed limits", () => {
   assert.deepEqual(speechSettings(""), {});

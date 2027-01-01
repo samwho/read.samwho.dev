@@ -33,7 +33,7 @@ export function speechSettings(search: string) {
 export class Narrator {
   #worker: Worker | null = null;
   #settings = speechSettings(location.search);
-  #cpuOnly = false;
+  #cpuOnly = new URLSearchParams(location.search).get("backend") === "cpu";
   #encoder: Worker | null = null;
   #job = new AbortController();
   #clips: Blob[] = [];
