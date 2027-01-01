@@ -111,11 +111,10 @@ export class Player {
     this.events = events;
     this.audio.preload = "auto";
     this.audio.onloadedmetadata = () => this.#applySeek();
+    // Native controls can start playback without going through play().
     this.audio.onplaying = () => this.#started();
-    // Recover if native playback resumed without a playing event (e.g. a
-    // seek during startup). Don't run a second clock alongside the RAF loop.
     this.audio.ontimeupdate = () => {
-      if (!this.#tick && !document.hidden) this.#started();
+      if (!this.#tick && !document.hidden && !this.audio.paused) this.#started();
     };
     this.audio.onpause = () => {
       if (!this.audio.ended && this.audio.paused && this.playing && this.#pending == null)
@@ -305,12 +304,14 @@ export class Player {
     // Never wait for metadata to call play(): Safari may need this exact
     // tap to begin loading. A pending seek is applied as soon as it can be.
     this.#applySeek();
-    this.playing = true;
     const request = ++this.#request;
     try {
       this.audio.playbackRate = this.rate;
-      await this.audio.play();
-      if (request === this.#request) this.#started();
+      const started = this.audio.play();
+      // The native clock can already be running while the play promise and
+      // playing event are outstanding. Reflect the tap now; roll back on denial.
+      this.#startFollowing();
+      await started;
     } catch (error) {
       if (request !== this.#request) return;
       this.pause();
@@ -322,25 +323,26 @@ export class Player {
 
   #started() {
     if (!this.#session || this.audio.paused || this.audio.ended) return;
-    this.#applySeek();
-    if (this.#pending != null || (this.playing && this.#tick)) return;
-    this.playing = true;
-    this.#ended = false;
-    this.events.state("");
-    this.#session.update();
-    this.#follow();
+    this.#startFollowing();
+  }
+
+  #startFollowing() {
+    if (!this.playing) {
+      this.playing = true;
+      this.#ended = false;
+      this.events.state("");
+    }
+    if (!this.#tick && !document.hidden) this.#tick = requestAnimationFrame(() => this.#follow());
+    this.#session?.update();
   }
 
   #sync() {
-    if (
-      this.#pending != null ||
-      this.#ended ||
-      !this.#clips.length ||
-      document.hidden ||
-      this.audio.seeking
-    )
-      return;
-    const time = this.time;
+    if (this.#ended || !this.#session || document.hidden) return;
+    // A seek can outlast the start of audible playback. Use the requested
+    // position until metadata arrives, then follow currentTime even if the
+    // browser hasn't cleared its seeking flag or delivered seeked yet.
+    this.#applySeek();
+    const time = this.#pending == null ? this.time : this.#clips[this.index].start + this.#pending;
     const index = passageAt(this.#clips, time);
     if (index !== this.index) {
       this.index = index;
@@ -360,8 +362,7 @@ export class Player {
   #follow() {
     this.#tick = 0;
     this.#sync();
-    if (this.playing && !document.hidden && this.#pending == null)
-      this.#tick = requestAnimationFrame(() => this.#follow());
+    if (this.playing && !document.hidden) this.#tick = requestAnimationFrame(() => this.#follow());
   }
 
   setRate(rate: number) {

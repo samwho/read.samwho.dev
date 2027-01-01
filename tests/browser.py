@@ -520,9 +520,14 @@ def check(browser, profile):
                 constructor() {
                     super();
                     window.clip = this;
-                    // Exercise playback even if the playing event never reaches us.
-                    this.addEventListener('playing', event => event.stopImmediatePropagation());
+                    // Reproduce a running audio clock with delayed startup signals.
+                    for (const name of ['playing', 'timeupdate', 'seeked']) {
+                        this.addEventListener(name, event => {
+                            if (this.delayStart) event.stopImmediatePropagation();
+                        });
+                    }
                 }
+                get seeking() { return this.holdSeek || super.seeking; }
                 get readyState() { return this.deferMetadata ? 0 : super.readyState; }
                 play() {
                     // Model gesture-gated playback and metadata deferred until play().
@@ -531,7 +536,10 @@ def check(browser, profile):
                         this.attempted = true;
                         return Promise.reject(new DOMException("Tap required", "NotAllowedError"));
                     }
-                    return super.play();
+                    const started = super.play();
+                    return this.delayStart ? started.then(() => new Promise(resolve => {
+                        this.releaseStart = resolve;
+                    })) : started;
                 }
             };
         """)
@@ -551,7 +559,7 @@ def check(browser, profile):
         page.set_viewport_size({"width": 360, "height": 430})
         play_y = page.locator("#play").bounding_box()["y"]
         page.evaluate("""() => {
-            clip.deferMetadata = true;
+            clip.delayStart = clip.holdSeek = clip.deferMetadata = true;
             const seek = document.querySelector('#seek');
             seek.valueAsNumber = Number(seek.max) / 2;
             seek.dispatchEvent(new Event('input'));
@@ -559,13 +567,18 @@ def check(browser, profile):
         }""")
         page.click("#play")
         page.wait_for_function("!clip.paused && clip.currentTime > 0")
-        page.wait_for_selector('[data-index="1"] .spoken')
-        page.wait_for_function("scrollY > 0")
         assert page.get_attribute("#play", "aria-label") == "Pause"
+        page.wait_for_selector('[data-index="1"] .spoken', timeout=3000)
+        page.wait_for_function("scrollY > 0 && !!clip.releaseStart", timeout=3000)
         assert page.evaluate("clip.src") == src
         assert page.locator("#play").bounding_box()["y"] == play_y
         page.click("#play")
         assert page.evaluate("clip.paused")
+        page.evaluate("clip.delayStart = false; clip.releaseStart(); scrollTo(0, 0)")
+        assert page.get_attribute("#play", "aria-label") == "Play"
+        page.click("#play")
+        page.wait_for_function("scrollY > 0 && document.querySelector('.spoken')", timeout=3000)
+        assert page.get_attribute("#play", "aria-label") == "Pause"
         page.set_viewport_size(original_size)
 
         page.reload()

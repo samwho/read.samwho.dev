@@ -118,7 +118,10 @@ function centerParagraph() {
   // Don't restart a smooth scroll on each word of the same paragraph.
   if (Math.abs(target - (scrollTarget ?? scrollY)) < 1) return;
   scrollTarget = target;
-  window.scrollTo({ top: target, behavior: reducedMotion.matches ? "instant" : "smooth" });
+  // Land directly on a distant passage after scrubbing. Keep nearby changes
+  // smooth without making the reader travel through pages of skipped text.
+  const jump = reducedMotion.matches || Math.abs(target - scrollY) > available;
+  window.scrollTo({ top: target, behavior: jump ? "instant" : "smooth" });
 }
 
 // Resume following after manual scrolling, but leave the page alone on pause.
@@ -199,5 +202,6 @@ export function highlight(index: number, { word, target, slideMs }: ReturnType<t
     for (const span of sentenceSpans) span.classList.add("speaking");
   }
   spoken.classList.add("spoken");
-  centerParagraph();
+  if (available > 0) centerParagraph();
+  else layout(); // Playback can start before the first resize observation.
 }
