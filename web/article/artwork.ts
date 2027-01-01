@@ -1,23 +1,40 @@
-import type { Article } from "./types.ts";
+import type { Article } from "../types.ts";
+import { relayRequest } from "./source.ts";
+import { publicLink } from "./validate.ts";
+
+// Never follow arbitrary third-party artwork links or forward the article's
+// query string to a favicon service. Prefer an Apple touch icon if provided.
+export function siteIcons(page: URL, links: string[] = []) {
+  if (!publicLink(page) || !/^https?:$/.test(page.protocol)) return [];
+  const urls = new Set<string>();
+  for (const link of links) {
+    if (!link.trim() || /^[?#]/.test(link) || !URL.canParse(link, page)) continue;
+    const icon = new URL(link, page);
+    if (icon.origin !== page.origin || icon.username || icon.password || !publicLink(icon))
+      continue;
+    icon.hash = "";
+    urls.add(icon.href);
+    if (urls.size === 2) break;
+  }
+  urls.add(new URL("/favicon.ico", page).href);
+  return [...urls];
+}
 
 const limit = 512 * 1024;
 
 // Keep the same privacy boundary as the article. A browser-only import
 // never sends even the site's hostname to the reader server for artwork.
 async function icon(url: string, relay: boolean, signal: AbortSignal) {
-  const response = await fetch(relay ? "./article" : url, {
-    ...(relay && {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url, icon: true }),
-    }),
-    mode: relay ? "same-origin" : "cors",
-    referrerPolicy: relay ? "same-origin" : "no-referrer",
-    credentials: "omit",
-    redirect: "error",
-    cache: "no-store",
-    signal,
-  });
+  const response = relay
+    ? await relayRequest(url, signal, true)
+    : await fetch(url, {
+        mode: "cors",
+        referrerPolicy: "no-referrer",
+        credentials: "omit",
+        redirect: "error",
+        cache: "no-store",
+        signal,
+      });
   const type = response.headers
     .get(relay ? "x-article-type" : "content-type")
     ?.split(";")[0]

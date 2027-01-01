@@ -1,5 +1,5 @@
-import { DownloadEstimate } from "./download.ts";
-import { ReloadRequired } from "./storage.ts";
+import { DownloadEstimate } from "./estimates.ts";
+import { ReloadRequired } from "./offline/packs.ts";
 
 import type { Progress } from "../components/Progress";
 

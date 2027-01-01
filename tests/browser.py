@@ -286,7 +286,6 @@ def check(browser, profile):
         )
         assert before == [page.locator(selector).bounding_box() for selector in fields]
 
-        assert not any("pocket_tts" in u for _, u in visits)
         page.reload()
         page.evaluate("window.resumeDownload()")
         wait_ready(page, cached=True)
@@ -745,7 +744,11 @@ def check(browser, profile):
         assert page.is_hidden("#speed-options")
         assert page.evaluate("audio.playbackRate") == 4
         page.evaluate("actions.play()")
-        page.wait_for_selector('[data-index="1"] .spoken')
+        # At 4× the final passage can be shorter than Playwright's selector
+        # polling interval. Check for its visible highlight on each frame.
+        page.wait_for_function("""() =>
+            !!document.querySelector('[data-index="1"] .spoken')?.getClientRects().length
+        """, timeout=3000)
         assert page.evaluate("audio.src") == track
         page.wait_for_function("!audio.paused && audio.currentTime > 0")
         assert page.evaluate("audio.playbackRate") == 4

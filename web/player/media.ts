@@ -1,9 +1,15 @@
-import type { Player } from "./player.ts";
-import type { Metadata } from "./types.ts";
+import type { Metadata } from "../types.ts";
+
+interface Playback {
+  audio: HTMLAudioElement;
+  play(): void;
+  pause(): void;
+  seekTime(position: number): void;
+}
 
 // Support varies by browser and action; missing system controls must never
 // prevent an article from playing through the in-page controls.
-export function mediaControls(player: Player, { title, hostname, author, artwork }: Metadata) {
+export function mediaControls(player: Playback, { title, hostname, author, artwork }: Metadata) {
   const audioSession = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
   const previous = audioSession?.type;
   try {

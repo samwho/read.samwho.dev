@@ -1,5 +1,5 @@
 import type { Article, Passage } from "./types.ts";
-import type { wordFrame } from "./timing.ts";
+import type { wordFrame } from "./player/clock.ts";
 
 const copy = document.querySelector<HTMLElement>("#copy")!;
 const article = document.querySelector<HTMLElement>("article")!;
@@ -36,26 +36,38 @@ function placeBox(slideMs = 0) {
   const origin = narration.getBoundingClientRect();
   const rects = Array.from(boxTarget.getClientRects())
     .filter(({ width, height }) => width && height)
-    .map(({ left, top, width, height }) =>
-      new DOMRect(left - origin.left - 3, top - origin.top - 2, width + 6, height + 4));
+    .map(
+      ({ left, top, width, height }) =>
+        new DOMRect(left - origin.left - 3, top - origin.top - 2, width + 6, height + 4),
+    );
   // Scroll and resize notifications can arrive during a slide. Leave it
   // running if the target hasn't actually moved relative to the narration.
-  if (rects.length === boxRects.length && rects.every((rect, i) => {
-    const old = boxRects[i];
-    return Math.abs(rect.x - old.x) < 0.1 && Math.abs(rect.y - old.y) < 0.1 &&
-      rect.width === old.width && rect.height === old.height;
-  })) return;
+  if (
+    rects.length === boxRects.length &&
+    rects.every((rect, i) => {
+      const old = boxRects[i];
+      return (
+        Math.abs(rect.x - old.x) < 0.1 &&
+        Math.abs(rect.y - old.y) < 0.1 &&
+        rect.width === old.width &&
+        rect.height === old.height
+      );
+    })
+  )
+    return;
 
-  const from = slideMs && !reducedMotion.matches && rects.length === 1 && boxRects.length === 1
-    ? box.firstElementChild?.getBoundingClientRect()
-    : undefined;
+  const from =
+    slideMs && !reducedMotion.matches && rects.length === 1 && boxRects.length === 1
+      ? box.firstElementChild?.getBoundingClientRect()
+      : undefined;
   boxSlide?.cancel();
   boxSlide = undefined;
   boxRects = rects;
 
   while (box.childElementCount > rects.length) box.lastElementChild!.remove();
   for (const [i, rect] of rects.entries()) {
-    const fragment = (box.children[i] as HTMLElement | undefined) ??
+    const fragment =
+      (box.children[i] as HTMLElement | undefined) ??
       box.appendChild(document.createElement("div"));
     fragment.style.width = rect.width + "px";
     fragment.style.height = rect.height + "px";
@@ -66,10 +78,13 @@ function placeBox(slideMs = 0) {
     // word arrives mid-slide, start from what is currently on screen.
     if (from?.width && from.height) {
       const start = translate(from.left - origin.left, from.top - origin.top);
-      boxSlide = fragment.animate([
-        { transform: `${start} scale(${from.width / rect.width}, ${from.height / rect.height})` },
-        { transform: `${target} scale(1, 1)` },
-      ], { duration: slideMs, easing: "ease-out" });
+      boxSlide = fragment.animate(
+        [
+          { transform: `${start} scale(${from.width / rect.width}, ${from.height / rect.height})` },
+          { transform: `${target} scale(1, 1)` },
+        ],
+        { duration: slideMs, easing: "ease-out" },
+      );
     }
   }
 }
@@ -86,7 +101,7 @@ function placeGenerationLine() {
 }
 
 export function markGeneration(index: number | null) {
-  const paragraph = index === null ? null : spans[index]?.parentElement ?? null;
+  const paragraph = index === null ? null : (spans[index]?.parentElement ?? null);
   if (generatingParagraph === paragraph) return;
   generatingParagraph = paragraph;
   placeGenerationLine();
@@ -141,7 +156,6 @@ export function render(article: Article, passages: Passage[]) {
     p.append(paragraph.slice(offset));
     copy.append(p);
   }
-  return parts;
 }
 
 export function buffered(index: number) {

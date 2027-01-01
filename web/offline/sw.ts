@@ -1,4 +1,5 @@
-import type { Inventory, Shell } from "./packs.ts";
+import { digest, packCache, type Inventory, type Shell } from "./packs.ts";
+import { maxCharacters } from "../article/validate.ts";
 declare const self: ServiceWorkerGlobalScope & { shell: Shell };
 
 // build.ts prepends the versioned shell inventory to this worker.
@@ -29,10 +30,7 @@ async function precache(cache: Cache, files: Shell["files"]) {
           }
         }
       } else {
-        const digest = await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer());
-        const actual = Array.from(new Uint8Array(digest), (b) =>
-          b.toString(16).padStart(2, "0"),
-        ).join("");
+        const actual = await digest(await response.clone().arrayBuffer());
         if (actual !== hash) throw new Error(`Build mismatch: ${path}`);
       }
       await cache.put(url(path), response);
@@ -61,7 +59,7 @@ self.addEventListener("install", (event) => {
           }
         }
         const { runtime } = current;
-        const runtimeCache = await caches.open(`read-pack-${runtime.key}`);
+        const runtimeCache = await caches.open(packCache(runtime));
         const saved = new Set((await runtimeCache.keys()).map((request) => request.url));
         await precache(
           runtimeCache,
@@ -83,8 +81,8 @@ let packs: Promise<Map<string, string>> | undefined;
 async function bundles() {
   const manifest = await inventory(await caches.open(cacheName));
   const map = new Map<string, string>();
-  for (const { key, files } of Object.values(manifest)) {
-    for (const [path] of files) map.set(url(path), `read-pack-${key}`);
+  for (const pack of Object.values(manifest)) {
+    for (const [path] of pack.files) map.set(url(path), packCache(pack));
   }
   return map;
 }
@@ -128,7 +126,7 @@ async function receiveShare(request: Request) {
     const [link, text, title] = ["url", "text", "title"].map(field);
     const value = link || text || title;
     if (!value) throw new Error("Empty share");
-    if (value.length > 100000) destination.hash = "share-error=length";
+    if (value.length > maxCharacters) destination.hash = "share-error=length";
     else destination.hash = new URLSearchParams(link ? { url: link } : { text: value }).toString();
   } catch {
     destination.hash = "share-error=invalid";

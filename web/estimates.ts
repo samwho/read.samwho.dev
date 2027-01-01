@@ -1,3 +1,28 @@
+import type { ArticleClock } from "./player/clock.ts";
+
+// Measure wall time only once the model starts speaking. Progress within a
+// passage is provisional: Phonon can expand one written word into several.
+export class GenerationEstimate {
+  private started: number;
+  private baseline: number;
+  private done: number;
+
+  constructor(now: number, generated: number) {
+    this.started = now;
+    this.done = this.baseline = generated;
+  }
+
+  sample(now: number, clock: ArticleClock, index: number, partial: number) {
+    const within = Math.min(partial, Math.max(0, clock.words[index] - 1));
+    this.done = Math.max(this.done, clock.generated + within);
+    const elapsed = (now - this.started) / 1000;
+    const measured = this.done - this.baseline;
+    const seconds =
+      elapsed >= 0.5 && measured >= 3 ? ((clock.total - this.done) * elapsed) / measured : null;
+    return { done: this.done, seconds };
+  }
+}
+
 // Duration-weighted fast and slow EWMAs, as in hls.js's bandwidth estimator.
 // Use the lower rate: respond quickly to slowdowns without promising an
 // implausible finish time on the strength of a single burst.

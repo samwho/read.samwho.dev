@@ -37,7 +37,6 @@ pub fn extract(html: &str, url: Option<String>) -> Result<String, String> {
         ..Options::default()
     };
     // Keep paragraph boundaries and remove standalone section-anchor symbols.
-    // Both the browser worker and the server use this exact same extractor.
     static BREAK: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)</(?:h[1-6]|p|li)>").unwrap());
     static ANCHOR: LazyLock<Regex> =

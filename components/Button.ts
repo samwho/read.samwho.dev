@@ -75,46 +75,15 @@ export class Button extends LitElement {
 	@property({ type: Boolean, reflect: true })
 	loading = false;
 
-	/** Semantic colour variants, owned by the shared control and site theme. */
-	@property({ type: String, reflect: true })
-	variant:
-		| "neutral"
-		| "success"
-		| "warning"
-		| "info"
-		| "danger"
-		| "accent"
-		| "workspace" = "neutral";
-
-	/** `filled` aliases `solid`; outlined and ghost controls use the surface beneath them. */
-	@property({ type: String, reflect: true })
-	appearance: "solid" | "filled" | "ghost" | "outlined" | undefined = "solid";
-
 	/** Accessible name forwarded to the focusable native button. */
 	@property({ type: String })
 	label = "";
 
-	/** Optional toggle state forwarded to the focusable native button. */
-	@property({ type: Boolean, reflect: true })
-	pressed?: boolean;
-
-	/** Optional disclosure state forwarded to the focusable native button. */
-	@property({ type: Boolean })
-	expanded?: boolean;
-
 	@property({ type: String })
 	type = "button";
 
-	@property({ type: String, reflect: true })
-	size: "xs" | "sm" | "md" | "lg" | "xl" = "md";
-
 	static override styles = css`
 		:host {
-			--color-action-workspace-background: var(--stone-700);
-			--color-action-workspace-background-hover: var(--stone-600);
-			--color-action-workspace-foreground: var(--white);
-			--color-action-workspace-background-disabled: var(--stone-800);
-			--color-action-workspace-foreground-disabled: var(--stone-400);
 			--button-min-width: var(--control-min-width);
 			--button-height: var(--control-min-height);
 			--_button-background: var(--color-action-neutral-background);
@@ -124,21 +93,11 @@ export class Button extends LitElement {
 			min-width: var(--button-min-width);
 		}
 
-		:host([size="xs"]) {
-			--button-height: var(--control-target-min-size);
-		}
 		:host([size="sm"]) {
 			--button-height: var(--control-min-height-small);
 		}
-		:host([size="sm"]:not([data-icon-only])) button {
-			font-size: var(--font-size-small);
-			padding: var(--space-1) var(--space-2);
-		}
 		:host([size="lg"]) {
 			--button-height: var(--control-min-height-large);
-		}
-		:host([size="xl"]) {
-			--button-height: var(--control-min-height-xlarge);
 		}
 		:host([data-icon-only]) {
 			--button-min-width: calc(var(--button-height) + var(--space-2));
@@ -150,23 +109,9 @@ export class Button extends LitElement {
 		:host([data-icon-only]) button {
 			padding: 0;
 			border: var(--border-width-thin) solid transparent;
-			border-radius: var(--button-border-radius, var(--radius-control));
+			border-radius: var(--radius-control);
 		}
 
-		:host([variant="success"]) {
-			--_button-foreground: var(--color-status-success-on-solid);
-			--_button-background: var(--color-status-success-background-solid);
-			--_button-background-hover: var(
-				--color-status-success-background-solid-hover
-			);
-		}
-		:host([variant="warning"]) {
-			--_button-foreground: var(--color-status-warning-on-solid);
-			--_button-background: var(--color-status-warning-background-solid);
-			--_button-background-hover: var(
-				--color-status-warning-background-solid-hover
-			);
-		}
 		:host([variant="info"]) {
 			--_button-foreground: var(--color-status-info-on-solid);
 			--_button-background: var(--color-status-info-background-solid);
@@ -174,26 +119,6 @@ export class Button extends LitElement {
 				--color-status-info-background-solid-hover
 			);
 		}
-		:host([variant="danger"]) {
-			--_button-foreground: var(--color-status-danger-on-solid);
-			--_button-background: var(--color-status-danger-background-solid);
-			--_button-background-hover: var(
-				--color-status-danger-background-solid-hover
-			);
-		}
-
-		:host([variant="accent"]) {
-			--_button-foreground: var(--color-action-emphasis-foreground);
-			--_button-background: var(--color-action-emphasis-background);
-			--_button-background-hover: var(--color-action-emphasis-background-hover);
-		}
-		:host([variant="workspace"]) {
-			--_button-background: var(--color-action-workspace-background);
-			--_button-background-hover: var(
-				--color-action-workspace-background-hover
-			);
-		}
-
 		button {
 			position: relative;
 			-webkit-tap-highlight-color: transparent;
@@ -229,8 +154,7 @@ export class Button extends LitElement {
 				background-color: var(--_button-background-hover);
 			}
 
-			:host([appearance="ghost"]) button:hover:not(:disabled),
-			:host([appearance="outlined"]) button:hover:not(:disabled) {
+			:host([appearance="ghost"]) button:hover:not(:disabled) {
 				background-color: var(--color-action-ghost-background-hover);
 			}
 		}
@@ -239,13 +163,6 @@ export class Button extends LitElement {
 			transform: scale(0.96);
 		}
 
-		:host([variant="workspace"]) button {
-			color: var(--color-action-workspace-foreground);
-		}
-		:host([variant="workspace"]) button:disabled {
-			background: var(--color-action-workspace-background-disabled);
-			color: var(--color-action-workspace-foreground-disabled);
-		}
 		.content {
 			display: inline-flex;
 			align-items: center;
@@ -268,9 +185,6 @@ export class Button extends LitElement {
 			width: auto;
 			height: 100%;
 			fill: currentColor;
-		}
-		slot[name="icon"]::slotted(span) {
-			width: var(--control-icon-size);
 		}
 		:host([loading]) .content {
 			opacity: 0;
@@ -300,36 +214,13 @@ export class Button extends LitElement {
 			pointer-events: none;
 		}
 
-		:host([appearance="ghost"]) button,
-		:host([appearance="outlined"]) button {
+		:host([appearance="ghost"]) button {
 			background-color: transparent;
 			color: var(--color-action-ghost-foreground);
 		}
 
-		:host([appearance="outlined"]) button {
-			border: var(--border-width-thin) solid var(--color-border-control);
-		}
-
-		:host([appearance="ghost"][pressed]) button {
-			color: var(--color-action-neutral-foreground);
-		}
-
-		:host([data-icon-only][appearance="ghost"]) button,
-		:host([data-icon-only][appearance="ghost"][loading]) button:disabled {
-			background-color: transparent;
-			color: var(--color-action-ghost-foreground);
-		}
-		:host([data-icon-only][appearance="outlined"]) button,
-		:host([data-icon-only][appearance="outlined"][loading]) button:disabled {
-			background-color: var(--color-surface-panel);
-			color: var(--color-text-primary);
-			border-color: var(--color-border-control);
-		}
 		:host([data-icon-only]) button:disabled {
 			opacity: var(--opacity-disabled);
-		}
-		:host([data-icon-only][loading]) button:disabled {
-			opacity: 1;
 		}
 		button:focus-visible {
 			outline: var(--focus-ring-width) solid var(--focus-ring-color);
@@ -373,12 +264,6 @@ export class Button extends LitElement {
 				?disabled=${this.disabled || this.loading}
 				aria-busy=${ifDefined(this.loading ? "true" : undefined)}
 				aria-label=${ifDefined(this.label || undefined)}
-				aria-expanded=${ifDefined(
-					this.expanded === undefined ? undefined : String(this.expanded),
-				)}
-				aria-pressed=${ifDefined(
-					this.pressed === undefined ? undefined : String(this.pressed),
-				)}
 				@pointerdown=${this.handlePointerDown}
 				@pointerup=${this.pointerPress.end}
 				@pointercancel=${this.pointerPress.end}

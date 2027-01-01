@@ -1,5 +1,5 @@
 export const defaultVoice = "Reuben";
-const catalogue: [string, string[]][] = [
+export const groups: [string, string[]][] = [
   [
     "British English · Female",
     ["Bryony", "Elodie-Rose", "Freya", "Imogen", "Lottie", "Maeve", "Pippa", "Tilly"],
@@ -47,6 +47,3 @@ const catalogue: [string, string[]][] = [
     ],
   ],
 ];
-export const groups = catalogue.map(
-  ([label, names]) => [label, names.map((name) => ({ name, id: name }))] as const,
-);

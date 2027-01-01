@@ -1,6 +1,6 @@
 import init, { extract } from "./vendor/extractor/article.js";
 
-import type { ExtractRequest, ExtractedArticle } from "./types.ts";
+import type { ExtractRequest, ExtractedArticle } from "../import.ts";
 
 declare const self: DedicatedWorkerGlobalScope;
 

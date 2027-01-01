@@ -1,8 +1,6 @@
-import { DEFAULT_MODEL, MODELS } from "../vendor/phonon/files.ts";
-import { Tokenizer } from "../vendor/phonon/tokenizer.ts";
-import { passages } from "./articles.ts";
-
-import type { SplitResult } from "./types.ts";
+import { DEFAULT_MODEL, MODELS } from "../../../vendor/phonon/files.ts";
+import { Tokenizer } from "../../../vendor/phonon/tokenizer.ts";
+import { passages, type SplitResult } from "../passages.ts";
 
 declare const self: DedicatedWorkerGlobalScope;
 

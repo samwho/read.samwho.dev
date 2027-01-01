@@ -6,7 +6,6 @@ use reqwest::{
 use std::{net::IpAddr, time::Duration};
 use tokio::net::lookup_host;
 
-pub const MAX_BYTES: usize = 100 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 4;
 
 // Only accept DNS names on the scheme's default port. Url normalizes numeric

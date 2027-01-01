@@ -1,6 +1,7 @@
 import { Phonon } from "./vendor/audio/phonon.js";
 
-import type { SpeechMessage, SpeechRequest } from "./types.ts";
+import { sampleRate as expectedRate } from "../../types.ts";
+import type { SpeechMessage, SpeechRequest } from "../messages.ts";
 declare const self: DedicatedWorkerGlobalScope;
 let engine: Awaited<ReturnType<typeof Phonon.load>> | undefined;
 let delegate = "CPU";
@@ -36,7 +37,7 @@ self.onmessage = async ({
         self.postMessage({ generating: true, words: completed } satisfies SpeechMessage);
       },
     });
-    if (!pcm.length || sampleRate !== 24000) throw new Error("Invalid speech audio.");
+    if (!pcm.length || sampleRate !== expectedRate) throw new Error("Invalid speech audio.");
     const wordTimestamps = words.map(({ text, start }) => ({ text, start }));
     self.postMessage({ pcm, wordTimestamps } satisfies SpeechMessage, [pcm.buffer]);
   } catch (error) {

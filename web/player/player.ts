@@ -1,105 +1,27 @@
-import { defaultVoice } from "./voices.ts";
-import { wordFrame, wordStarts, trimPadding, softenEdges } from "./timing.ts";
-
-import { compressClip } from "./clips.ts";
+import { sampleRate, type Metadata, type Passage, type Report } from "../types.ts";
+import { ArticleClock, passageAt, wordFrame } from "./clock.ts";
 import { mediaControls } from "./media.ts";
 import { Mp3Stream } from "./stream.ts";
-
-import type {
-  EncodeRequest,
-  EncodeResult,
-  Metadata,
-  Passage,
-  Report,
-  SpeechClip,
-  SpeechMessage,
-  SpeechRequest,
-} from "./types.ts";
 
 interface PlayerEvents {
   state: Report;
   move(index: number, ended: boolean): void;
-  preparing(): void;
-  generating(index: number, words: number): void;
-  buffered(index: number, count: number, duration: number): void;
   progress(value: number, offset: number): void;
   word(index: number, frame: ReturnType<typeof wordFrame>): void;
   playable(): void;
-  download(mp3: Blob): void;
-  failed(message: string): void;
-}
-
-interface Clip {
-  blob: Blob | null;
-  duration: number;
-  start: number;
-  starts: number[];
-}
-
-export function speechSettings(search: string) {
-  const query = new URLSearchParams(search);
-  const settings: SpeechRequest["settings"] = {};
-  const temperature = query.get("temperature")?.trim();
-  const seed = query.get("seed")?.trim();
-  if (temperature && /^(?:\d+\.?\d*|\.\d+)$/.test(temperature) && Number(temperature) <= 1)
-    settings.temperature = Number(temperature);
-  if (seed && /^\d+$/.test(seed) && Number(seed) <= 0xffffffff) settings.seed = Number(seed);
-  return settings;
-}
-
-// The MP3 worker consumes lossless 24 kHz mono PCM16.
-export function encodeWav(samples: Float32Array) {
-  const data = new DataView(new ArrayBuffer(44 + samples.length * 2));
-  const tag = (offset: number, text: string) => {
-    for (let i = 0; i < text.length; i++) data.setUint8(offset + i, text.charCodeAt(i));
-  };
-  tag(0, "RIFF");
-  data.setUint32(4, data.byteLength - 8, true);
-  tag(8, "WAVEfmt ");
-  data.setUint32(16, 16, true);
-  data.setUint16(20, 1, true);
-  data.setUint16(22, 1, true);
-  data.setUint32(24, 24000, true);
-  data.setUint32(28, 48000, true);
-  data.setUint16(32, 2, true);
-  data.setUint16(34, 16, true);
-  tag(36, "data");
-  data.setUint32(40, samples.length * 2, true);
-  samples.forEach((value, i) =>
-    data.setInt16(44 + i * 2, Math.max(-32768, Math.min(32767, Math.round(value * 32768))), true),
-  );
-  return new Blob([data], { type: "audio/wav" });
 }
 
 // LAME's encoder delay plus Layer III decoder priming in the untagged
 // 24 kHz stream. Keep the reader clock in the original speech timeline.
-const priming = 1105 / 24000;
-
-export function passageAt(clips: { start: number }[], time: number) {
-  let low = 0,
-    high = clips.length;
-  while (low + 1 < high) {
-    const mid = (low + high) >> 1;
-    if (clips[mid].start <= time) low = mid;
-    else high = mid;
-  }
-  return low;
-}
+const priming = 1105 / sampleRate;
 
 export class Player {
-  audio = new Audio();
+  readonly audio = new Audio();
   index = 0;
-  voice = defaultVoice;
   rate = 1;
   playing = false;
-  duration = 0;
+  clock = new ArticleClock([]);
   parts: Passage[] = [];
-  readonly events: PlayerEvents;
-  #worker: Worker | null = null;
-  #settings = speechSettings(location.search);
-  #cpuOnly = false;
-  #clips: Clip[] = [];
-  #encoder: Worker | null = null;
   #article: Metadata | null = null;
   #stream: Mp3Stream | null = null;
   #file: Blob | null = null;
@@ -109,12 +31,10 @@ export class Player {
   // touching the decoder. Once started, the native element owns the clock.
   #startPosition: number | null = 0;
   #ended = false;
-  #job = new AbortController();
   #tick = 0;
   #request = 0;
 
-  constructor(events: PlayerEvents) {
-    this.events = events;
+  constructor(private events: PlayerEvents) {
     this.audio.preload = "auto";
     // Native controls can start playback without going through play().
     this.audio.onplaying = () => this.#started();
@@ -153,7 +73,7 @@ export class Player {
         this.#file &&
         this.#stream &&
         !this.audio.ended &&
-        this.audio.currentTime < this.duration &&
+        this.audio.currentTime < this.clock.duration &&
         !this.#stream.contains(this.audio.currentTime)
       )
         this.#useFile(this.#file);
@@ -196,95 +116,43 @@ export class Player {
 
   start(article: Metadata, parts: Passage[], index = 0, play = true) {
     this.parts = parts;
+    this.clock = new ArticleClock(parts);
     this.#article = article;
     this.#autoplay = play;
     this.seek(index);
-    this.#generate();
   }
 
-  async #speak(index: number, signal: AbortSignal): Promise<Clip & { blob: Blob }> {
-    signal.throwIfAborted();
-    const part = this.parts[index];
-    const voiceId = this.voice;
-    if (!this.#worker) {
-      this.#worker = new Worker("./speech.js", { type: "module" });
-    }
-    const worker = this.#worker;
-    const result = await new Promise<SpeechClip>((resolve, reject) => {
-      const finish = (data: Exclude<SpeechMessage, { generating: true }>) => {
-        worker.onmessage = worker.onerror = null;
-        signal.removeEventListener("abort", abort);
-        if ("error" in data) reject(new Error(data.error, { cause: data.delegate }));
-        else resolve(data);
-      };
-      const abort = () => {
-        this.unload();
-        reject(signal.reason);
-      };
-      signal.addEventListener("abort", abort, { once: true });
-      worker.onerror = (event) =>
-        finish({
-          error: `Speech worker stopped: ${event.message || "reload the reader and retry."}`,
-        });
-      worker.onmessage = ({ data }: MessageEvent<SpeechMessage>) => {
-        if ("generating" in data) {
-          this.events.generating(index, data.words);
-        } else finish(data);
-      };
-      worker.postMessage({
-        voiceId,
-        text: part.text,
-        cpuOnly: this.#cpuOnly,
-        settings: this.#settings,
-      } satisfies SpeechRequest);
-    }).catch((error) => {
-      signal.throwIfAborted();
-      if (error.cause !== "GPU" || this.#cpuOnly) throw error;
-      // Drop the failed delegate and its WASM heap before loading the CPU engine.
-      this.unload();
-      this.#cpuOnly = true;
-      return null;
-    });
-    if (!result) return this.#speak(index, signal);
-    const { pcm, wordTimestamps } = result;
-    signal.throwIfAborted();
-    const samples = trimPadding(pcm, 24000, part, this.parts[index + 1]);
-    softenEdges(samples, 24000);
-    return {
-      start: this.duration,
-      blob: encodeWav(samples),
-      duration: samples.length / 24000,
-      starts: wordStarts(part, wordTimestamps, samples, 24000),
-    };
+  label(offset: number) {
+    return this.clock.label(this.#ended ? this.parts.length : this.index, offset);
   }
 
   // Only offer seeks into bytes the native decoder has actually received.
   get #streamDuration() {
     if (!this.#stream || this.#stream.finished) return null;
     // The full file can satisfy any seek while a rejected stream drains.
-    if (this.#stream.failed && this.#file) return this.duration + priming;
+    if (this.#stream.failed && this.#file) return this.clock.duration + priming;
     return this.#stream.end;
   }
 
   get #seekableTime() {
     const end = this.#streamDuration;
     // Avoid seeking directly onto the last frame of a still-growing stream.
-    return end === null ? this.duration : Math.max(0, end - priming - 0.1);
+    return end === null ? this.clock.duration : Math.max(0, end - priming - 0.1);
   }
 
   get limit() {
     if (!this.#session) return 0;
     if (this.#streamDuration === null) return this.parts.length;
     const time = this.#seekableTime;
-    const index = passageAt(this.#clips, time);
-    const clip = this.#clips[index];
+    const index = passageAt(this.clock.clips, time);
+    const clip = this.clock.clips[index];
     return index + Math.min(1, (time - clip.start) / clip.duration);
   }
 
   #activate() {
     this.#session = mediaControls(this, this.#article!);
     if (this.index && !this.#startPosition)
-      this.#startPosition = this.#clips[this.index].start + priming;
+      this.#startPosition = this.clock.clips[this.index].start + priming;
     this.events.playable();
     if (this.#autoplay) void this.play();
   }
@@ -295,7 +163,7 @@ export class Player {
     if (!this.#session) {
       // Buffer eight seconds of listening at the current speed. A voice
       // change can start well into the article, not necessarily at zero.
-      const start = this.#clips[this.index]?.start;
+      const start = this.clock.clips[this.index]?.start;
       if (start === undefined || stream.end < start + priming + 8 * this.rate) return;
       this.#activate();
     } else {
@@ -304,7 +172,7 @@ export class Player {
     }
   }
 
-  #remember() {
+  suspend() {
     if (this.#session) {
       this.#autoplay = this.playing;
       this.#startPosition ??= this.audio.currentTime;
@@ -326,103 +194,41 @@ export class Player {
   }
 
   #useFile(file: Blob) {
-    this.#remember();
+    this.suspend();
     this.audio.src = URL.createObjectURL(file);
     this.#activate();
   }
 
-  async #generate() {
-    this.#job = new AbortController();
-    const signal = this.#job.signal;
-    this.events.preparing();
-    try {
-      const worker = (this.#encoder = new Worker("./mp3.js", { type: "module" }));
-      worker.onerror = () => {
-        if (!signal.aborted) this.#fail("Couldn’t encode audio.");
-      };
-      const chunks: Blob[] = [];
-      worker.onmessage = ({ data }: MessageEvent<EncodeResult>) => {
-        if (signal.aborted) return;
-        if ("error" in data) return this.#fail("Couldn’t encode audio.");
-        const { bytes, last } = data;
-        chunks.push(new Blob([bytes]));
-        if (last) {
-          worker.terminate();
-          this.#encoder = null;
-          for (const clip of this.#clips) clip.blob = null;
-          this.#file = new Blob(chunks, { type: "audio/mpeg" });
-          this.events.download(this.#file);
-          // Short articles and unsupported browsers use a seekable file.
-          // Never swap out an active stream at the final frame.
-          // A waiting event can also precede the encoder's last message.
-          if (
-            !this.#session ||
-            (!this.audio.paused &&
-              !this.audio.seeking &&
-              this.audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA &&
-              !this.#stream?.contains(this.audio.currentTime + 0.1))
-          )
-            return this.#useFile(this.#file);
-          if (this.#stream?.failed) return this.#streamFailed();
-        } else if (chunks.length === 1) {
-          try {
-            this.#stream = Mp3Stream.open(
-              this.audio,
-              () => this.#appended(),
-              () => this.#streamFailed(),
-            );
-          } catch {
-            this.#releaseSource();
-          }
-        }
-        this.#stream?.append(bytes, last);
-      };
-      const encode = (clip: Clip, index: number) => {
-        worker.postMessage({
-          blob: clip.blob!,
-          last: index === this.parts.length - 1,
-        } satisfies EncodeRequest);
-      };
-      // Retry from retained lossless clips without synthesising them again.
-      this.#clips.forEach(encode);
-      while (this.#clips.length < this.parts.length) {
-        const index = this.#clips.length;
-        const clip = await this.#speak(index, signal);
-        signal.throwIfAborted();
-        this.duration += clip.duration;
-        this.#clips.push(clip);
-        this.events.buffered(index, this.#clips.length, clip.duration);
-        encode(clip, index);
-        compressClip(clip.blob)
-          .then((blob) => {
-            if (clip.blob) clip.blob = blob;
-          })
-          .catch(() => {
-            /* Keep the original WAV on failure. */
-          });
+  // The final chunk comes with the full, seekable file. Never swap out
+  // an active stream at the final frame unless playback has already stalled.
+  append(bytes: ArrayBuffer, first: boolean, file?: Blob) {
+    if (file) {
+      this.#file = file;
+      if (
+        !this.#session ||
+        (!this.audio.paused &&
+          !this.audio.seeking &&
+          this.audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA &&
+          !this.#stream?.contains(this.audio.currentTime + 0.1))
+      )
+        return this.#useFile(file);
+      if (this.#stream?.failed) return this.#streamFailed();
+    } else if (first) {
+      try {
+        this.#stream = Mp3Stream.open(
+          this.audio,
+          () => this.#appended(),
+          () => this.#streamFailed(),
+        );
+      } catch {
+        this.#releaseSource();
       }
-    } catch (error) {
-      if (!signal.aborted)
-        this.#fail(error instanceof Error ? error.message : "Couldn’t generate speech.");
     }
-  }
-
-  #fail(message: string) {
-    this.#remember();
-    this.#job.abort();
-    this.#encoder?.terminate();
-    this.#encoder = null;
-    this.events.failed(message);
-  }
-
-  retry() {
-    if (!this.#job.signal.aborted || !this.parts.length) return;
-    this.unload();
-    this.#generate();
+    this.#stream?.append(bytes, !!file);
   }
 
   get time() {
-    return Math.min(this.duration, Math.max(0, this.audio.currentTime - priming));
+    return Math.min(this.clock.duration, Math.max(0, this.audio.currentTime - priming));
   }
 
   async play() {
@@ -468,19 +274,26 @@ export class Player {
   }
 
   #sync() {
-    if (this.#ended || !this.#session || this.#startPosition !== null ||
-      this.audio.seeking || document.hidden) return;
+    if (
+      this.#ended ||
+      !this.#session ||
+      this.#startPosition !== null ||
+      this.audio.seeking ||
+      document.hidden
+    )
+      return;
     const time = this.time;
     // A native seek can round the requested boundary down by a fraction
     // of a sample. Don't briefly highlight the previous passage.
-    const index = passageAt(this.#clips, time + 0.5 / 24000);
+    const index = passageAt(this.clock.clips, time + 0.5 / sampleRate);
     if (index !== this.index) {
       this.index = index;
       this.events.move(index, false);
     }
-    const clip = this.#clips[index];
+    const clip = this.clock.clips[index];
     const offset = Math.max(0, time - clip.start);
-    if (this.playing) this.events.word(index, wordFrame(clip.starts, offset + 0.5 / 24000, this.rate));
+    if (this.playing)
+      this.events.word(index, wordFrame(clip.starts, offset + 0.5 / sampleRate, this.rate));
     this.events.progress(index + Math.min(1, offset / clip.duration), offset);
   }
 
@@ -515,10 +328,13 @@ export class Player {
     if (index >= limit) return false;
     const { paragraph } = this.parts[index];
     // A long sentence may start in an earlier clip in the same paragraph.
-    while (this.parts[index - 1]?.paragraph === paragraph &&
-      this.parts[index - 1].words.at(-1)?.sentence === sentence) index--;
+    while (
+      this.parts[index - 1]?.paragraph === paragraph &&
+      this.parts[index - 1].words.at(-1)?.sentence === sentence
+    )
+      index--;
     const word = this.parts[index].words.findIndex((word) => word.sentence === sentence);
-    const clip = this.#clips[index];
+    const clip = this.clock.clips[index];
     const seconds = word === 0 ? 0 : clip.starts[word];
     if (seconds === undefined || seconds >= clip.duration) return false;
     const value = index + seconds / clip.duration;
@@ -532,8 +348,8 @@ export class Player {
   seekTime(position: number) {
     if (!this.#session || !Number.isFinite(position)) return;
     const target = Math.max(0, Math.min(position - priming, this.#seekableTime));
-    const index = passageAt(this.#clips, target);
-    const clip = this.#clips[index];
+    const index = passageAt(this.clock.clips, target);
+    const clip = this.clock.clips[index];
     this.seek(index + (target - clip.start) / clip.duration);
   }
 
@@ -545,8 +361,8 @@ export class Player {
     if (!this.playing) this.events.state("");
     if (!this.#session) return;
 
-    const offset = (target - this.index) * this.#clips[this.index].duration;
-    const time = this.#clips[this.index].start + offset;
+    const offset = (target - this.index) * this.clock.clips[this.index].duration;
+    const time = this.clock.clips[this.index].start + offset;
     const position = time ? time + priming : 0;
     if (offset) this.events.progress(target, offset);
     if (this.#file && this.#stream && !this.#stream.contains(position)) {
@@ -579,19 +395,11 @@ export class Player {
 
   clear() {
     this.playing = false;
-    this.#job.abort();
-    this.#encoder?.terminate();
-    this.#encoder = null;
     this.#releaseSource();
     this.#file = this.#article = null;
-    this.#clips = [];
+    this.parts = [];
+    this.clock = new ArticleClock([]);
     this.#startPosition = 0;
-    this.duration = 0;
     this.#ended = false;
-  }
-
-  unload() {
-    this.#worker?.terminate();
-    this.#worker = null;
   }
 }

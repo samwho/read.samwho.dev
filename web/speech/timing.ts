@@ -1,4 +1,5 @@
-import type { Passage, SpeechClip } from "./types.ts";
+import type { Passage } from "../types.ts";
+import type { SpeechClip } from "./messages.ts";
 
 type Words = { value: string }[];
 type Paragraph = { paragraph: Passage["paragraph"]; text?: string };
@@ -57,25 +58,6 @@ export function estimate(pcm: Float32Array, words: Words) {
     weight += w;
     return frame * 0.02;
   });
-}
-
-// Let the eye lead the audio slightly without advancing sentence focus.
-// Measure in real milliseconds and shorten the lead for quick words.
-export function wordFrame(starts: number[], time: number, rate: number) {
-  let word = 0;
-  while (word + 1 < starts.length && starts[word + 1] <= time) word++;
-  const onset = starts[word + 1];
-  if (onset !== undefined) {
-    const remaining = ((onset - time) * 1000) / rate;
-    const duration = ((onset - starts[word]) * 1000) / rate;
-    const lead = Math.min(40, duration / 8);
-    if (remaining <= Math.min(lead + 60, duration / 3)) {
-      let target = word + 1;
-      while (starts[target + 1] === onset) target++;
-      return { word, target, slideMs: Math.max(0, remaining - lead) };
-    }
-  }
-  return { word, target: word, slideMs: 0 };
 }
 
 // Phonon returns normalized words, not character offsets. Most match our

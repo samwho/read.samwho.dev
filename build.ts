@@ -1,12 +1,11 @@
 // Build the application and runtimes only. Model weights go directly from
 // pinned Hugging Face revisions to the browser, never through this server.
 import { execFileSync } from "node:child_process";
-import type { Chunk, Inventory, Pack, Shell } from "./web/packs.ts";
+import type { Chunk, Inventory, Pack, Shell } from "./web/offline/packs.ts";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import {
   copyFileSync,
-  cpSync,
   createReadStream,
   mkdirSync,
   readdirSync,
@@ -36,10 +35,11 @@ async function digest(path: string) {
 rmSync("public", { recursive: true, force: true });
 // Keep workers separate. Ship the UI and its dependencies as one versioned
 // module so a hard refresh can't mix last week's cached JS with today's HTML.
-cpSync("web", "public", {
-  recursive: true,
-  filter: (path) => !path.endsWith(".ts"),
-});
+mkdirSync("public");
+for (const entry of readdirSync("web", { withFileTypes: true })) {
+  if (entry.isFile() && !entry.name.endsWith(".ts"))
+    copyFileSync("web/" + entry.name, "public/" + entry.name);
+}
 
 async function compile(entrypoints: string[], options: Partial<Bun.BuildConfig> = {}) {
   const result = await Bun.build({
@@ -58,11 +58,16 @@ const [app] = await compile(["web/app.ts"], {
   outdir: "public",
   naming: "app-[hash].js",
 });
+// Worker URLs are relative to the page, regardless of source directory.
 await compile(
-  ["mp3", "split", "extract", "layout", "speech"].map((name) => `web/${name}.ts`),
-  {
-    outdir: "public",
-  },
+  [
+    "web/article/workers/extract.ts",
+    "web/article/workers/layout.ts",
+    "web/speech/workers/mp3.ts",
+    "web/speech/workers/speech.ts",
+    "web/speech/workers/split.ts",
+  ],
+  { outdir: "public", naming: "[name].js" },
 );
 copyFileSync("node_modules/@breezystack/lamejs/LICENSE", "public/lamejs-LICENSE");
 
@@ -202,7 +207,7 @@ writeFileSync("public/vendor/packs.json", JSON.stringify({ packs }, null, 2) + "
 assets.push("vendor/packs.json");
 // Keep sw.js available for already-installed readers. New clients also use
 // the shell key in the registration URL to bypass long-lived HTTP caches.
-const [serviceWorker] = await compile(["web/sw.ts"], { format: "iife" });
+const [serviceWorker] = await compile(["web/offline/sw.ts"], { format: "iife" });
 const worker = await serviceWorker.text();
 const shell = await bundle(/^(?!vendor\/)|^vendor\/(extractor\/|packs\.json$)/, worker);
 writeFileSync("public/sw.js", "self.shell = " + JSON.stringify(shell) + ";\n" + worker);

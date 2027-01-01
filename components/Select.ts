@@ -1,14 +1,10 @@
 import { LitElement, css, html } from "lit";
 import { customElement, property, query } from "lit/decorators.js";
-import { ifDefined } from "lit/directives/if-defined.js";
 
 @customElement("s-select")
 export class Select extends LitElement {
 	@property({ type: Boolean })
 	disabled = false;
-
-	@property({ type: Boolean, reflect: true })
-	rounded = false;
 
 	@property({ type: String })
 	value?: string;
@@ -16,10 +12,6 @@ export class Select extends LitElement {
 	/** Accessible name forwarded to the focusable native select. */
 	@property({ type: String })
 	label = "";
-
-	/** Optional visible label, associated with the native control in this shadow root. */
-	@property({ type: String, reflect: true, attribute: "visible-label" })
-	visibleLabel = "";
 
 	@query("select")
 	private selectElement!: HTMLSelectElement;
@@ -34,19 +26,8 @@ export class Select extends LitElement {
 				var(--color-action-neutral-foreground) 85%,
 				var(--color-action-neutral-background)
 			);
-			--_select-radius: var(--radius-control);
 			display: inline-block;
 			min-width: calc(2 * var(--control-min-width));
-		}
-
-		.control-label {
-			display: block;
-			margin-bottom: var(--control-label-gap, var(--space-2));
-		}
-
-		:host([visible-label]:not([visible-label=""])) .select-wrapper {
-			height: auto;
-			min-height: inherit;
 		}
 
 		.select-wrapper {
@@ -65,7 +46,7 @@ export class Select extends LitElement {
 			appearance: none;
 			background-color: var(--color-action-neutral-background);
 			border: none;
-			border-radius: var(--_select-radius);
+			border-radius: var(--radius-control);
 			box-sizing: border-box;
 			color: var(--color-action-neutral-foreground);
 			cursor: pointer;
@@ -86,10 +67,6 @@ export class Select extends LitElement {
 			width: 100%;
 		}
 
-		:host([rounded]) {
-			--_select-radius: var(--radius-pill);
-		}
-
 		@media (hover: hover) and (pointer: fine) {
 			select:hover:not(:disabled) {
 				background-color: var(--color-action-neutral-background-hover);
@@ -99,10 +76,6 @@ export class Select extends LitElement {
 		select:disabled {
 			background-color: var(--color-action-neutral-background-disabled);
 			cursor: not-allowed;
-		}
-
-		select::-ms-expand {
-			display: none;
 		}
 
 		.chevron {
@@ -163,23 +136,13 @@ export class Select extends LitElement {
 
 	override render() {
 		return html`
-			${
-				this.visibleLabel
-					? html`<label
-							class="control-label"
-							part="label"
-							for="control"
-							>${this.visibleLabel}</label
-						>`
-					: null
-			}
 			<div class="select-wrapper">
 				<slot @slotchange=${this.syncOptions}></slot>
 				<select
 					id="control"
 					part="select"
 					?disabled=${this.disabled}
-					aria-label=${ifDefined(this.label && this.label !== this.visibleLabel ? this.label : undefined)}
+					aria-label=${this.label}
 					@change=${this.handleChange}
 				></select>
 				<span

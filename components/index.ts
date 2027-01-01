@@ -1,5 +1,5 @@
-// Local copies of samwho.dev's src/shared/components (d251a63c).
-// Only PointerPress needs adapting: no simulation clock in this app.
+// Adapted from samwho.dev's src/shared/components (d251a63c).
+// Keep only the controls and variants used by the reader.
 import "./Button";
 import "./Input";
 import "./Progress";
