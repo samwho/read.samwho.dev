@@ -66,14 +66,14 @@ await compile(
 );
 copyFileSync("node_modules/@breezystack/lamejs/LICENSE", "public/lamejs-LICENSE");
 
-// Cloud gives CSS a one-year browser lifetime. The first load (and a hard
-// refresh) can bypass the service worker, so fingerprint these links too.
-const styles = new Map<string, string>();
-for (const name of ["controls", "style"]) {
-  const path = `${name}.css`;
-  const versioned = `${name}-${(await digest(`public/${path}`)).slice(0, 16)}.css`;
+// The first load and hard refreshes can bypass the service worker. Give
+// stylesheets and the favicon a fresh URL whenever their contents change.
+const versionedLinks = new Map<string, string>();
+for (const path of ["controls.css", "style.css", "icon.svg"]) {
+  const hash = (await digest(`public/${path}`)).slice(0, 16);
+  const versioned = path.replace(/\.[^.]+$/, `-${hash}$&`);
   renameSync(`public/${path}`, `public/${versioned}`);
-  styles.set(path, versioned);
+  versionedLinks.set(path, versioned);
 }
 
 // Keep the loading and retry UI inline so it works even when the app fails to load.
@@ -83,7 +83,7 @@ const [script] = await compile(["web/index.ts"], {
 });
 const code = await script.text();
 let html = readFileSync("web/index.html", "utf8");
-for (const [path, versioned] of styles) html = html.replace(`./${path}`, `./${versioned}`);
+for (const [path, versioned] of versionedLinks) html = html.replace(`./${path}`, `./${versioned}`);
 writeFileSync(
   "public/index.html",
   html.replace("<!-- script -->", () => `<script type="module">${code}</script>`),

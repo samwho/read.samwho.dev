@@ -11,7 +11,17 @@
     <meta name="apple-mobile-web-app-title" content="Read aloud" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="referrer" content="no-referrer" />
-    <link rel="icon" href="./icon.svg" />
+    <meta name="description" content="Listen to articles, PDFs and pasted text with word-by-word highlighting. Speech is generated on your device." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://read.samwho.dev/" />
+    <meta property="og:title" content="Read aloud · samwho" />
+    <meta property="og:description" content="Listen to articles, PDFs and pasted text with word-by-word highlighting. Speech is generated on your device." />
+    <meta property="og:image" content="https://read.samwho.dev/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="The samwho keyboard beside the reader highlighting the word URL during playback." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./icon-180.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="stylesheet" href="./controls.css" />
@@ -42,8 +52,8 @@
             </div>
           </div>
           <p id="intro">
-            Local text-to-speech. If you paste a URL that can't be fetched through the browser,
-            it will get fetched through a server. I don't log anything. Enjoy.
+            Local text-to-speech. If your browser can't fetch a URL, my server tries instead.
+            I don't track what you read. Enjoy.
           </p>
         </div>
         <noscript>Enable JavaScript to run the speech model in this browser.</noscript>
@@ -145,10 +155,18 @@
           <div class="row" id="toolbar">
             <s-button id="back" appearance="ghost" size="lg">← New article</s-button>
           </div>
+          <div id="generation-failure" class="row" hidden>
+            <span id="generation-error" role="alert"></span>
+            <s-button id="retry-generation" variant="info">Retry generation</s-button>
+          </div>
         </header>
         <article tabindex="-1" aria-label="Article">
           <h1 id="title" hidden></h1>
           <div id="narration">
+            <div id="generation-line" aria-hidden="true" hidden>
+              <span id="generation-label">Audio generation</span>
+            </div>
+            <progress class="sr" id="generation-progress" aria-label="Audio generation" hidden></progress>
             <div id="word-box" aria-hidden="true"></div>
             <div id="copy"></div>
           </div>
@@ -191,15 +209,6 @@
           </div>
         </footer>
       </section>
-      <dialog id="generation" aria-labelledby="generation-title" aria-describedby="generation-detail">
-        <h2 id="generation-title">Generating audio…</h2>
-        <progress class="sr" id="generation-progress" aria-label="Audio generation"></progress>
-        <div id="generation-detail"></div>
-        <div class="generation-actions">
-          <s-button id="retry-generation" variant="info" size="lg" hidden>Retry</s-button>
-          <s-button id="cancel-generation" size="lg">Cancel</s-button>
-        </div>
-      </dialog>
     </main>
     <!-- script -->
   </body>

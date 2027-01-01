@@ -7,7 +7,7 @@ import { groups } from "./voices.ts";
 import { Player } from "./player.ts";
 import { ArticleClock, GenerationEstimate } from "./clock.ts";
 import { remaining } from "./download.ts";
-import { buffered, clearBuffered, clearWord, highlight, moveTo, render, reset, selectSentence } from "./reading.ts";
+import { buffered, clearBuffered, clearWord, highlight, markGeneration, moveTo, render, reset, selectSentence, setFollowing } from "./reading.ts";
 
 import type { Button } from "../components/Button";
 import type { Select } from "../components/Select";
@@ -50,17 +50,33 @@ function position(value: number, time = 0) {
   seek.style.setProperty("--played", `${(100 * value) / Number(seek.max)}%`);
 }
 
-const generation = $<HTMLDialogElement>("generation");
+const play = $<HTMLButtonElement>("play");
+const prev = $<HTMLButtonElement>("prev");
+const next = $<HTMLButtonElement>("next");
+const generationFailure = $("generation-failure");
+const generationError = $("generation-error");
 const retry = $("retry-generation");
-const cancelGeneration = $("cancel-generation");
 const generationProgress = $<HTMLProgressElement>("generation-progress");
-const generationDetail = $("generation-detail");
+const generationLabel = $("generation-label");
 let estimate: GenerationEstimate | null = null;
 
 function hideGeneration() {
   estimate = null;
-  generation.close();
-  generationDetail.textContent = "";
+  markGeneration(null);
+  generationProgress.hidden = true;
+}
+
+function syncPlaybackControls() {
+  const limit = player.limit;
+  play.disabled = seek.disabled = limit === 0;
+  prev.disabled = limit === 0 || player.index === 0;
+  next.disabled = player.index + 1 >= limit;
+}
+
+function showGenerationAt(count: number) {
+  const length = player.parts.length;
+  markGeneration(Math.min(count, length - 1));
+  generationLabel.textContent = count < length ? "Audio generation" : "Finishing audio…";
 }
 
 // Match the seek slider's scale: one unit per passage, including partial speech.
@@ -74,11 +90,9 @@ function showGeneration(index: number, words: number) {
   estimate ??= new GenerationEstimate(now, clock.generated);
   const { done, seconds } = estimate.sample(now, clock, index, words);
   fillGenerated(index + (done - clock.generated) / clock.words[index]);
-  if (!generation.open) return;
-  generationProgress.hidden = false;
-  generationProgress.max = clock.total;
   generationProgress.value = done;
-  generationDetail.textContent = seconds == null ? "" : `About ${remaining(seconds)} left.`;
+  const label = seconds == null ? "Audio generation" : `Audio generation · about ${remaining(seconds)} left`;
+  if (generationLabel.textContent !== label) generationLabel.textContent = label;
 }
 
 // Time spent suspended by the OS isn't a measure of synthesis speed.
@@ -88,6 +102,8 @@ document.addEventListener("visibilitychange", () => {
 
 function resetGeneration() {
   hideGeneration();
+  generationFailure.hidden = true;
+  generationError.textContent = "";
   player.clear();
   clearBuffered();
   clock = null;
@@ -104,17 +120,17 @@ function showGenerated(index: number, count: number, duration: number) {
   buffered(index);
   fillGenerated(count);
   generationProgress.value = clock!.generated;
-  if (count === player.parts.length) generationDetail.textContent = "";
+  showGenerationAt(count);
 }
 
 const player = new Player({
   state(message) {
     const running = player.playing;
-    $("play").setAttribute("aria-label", running ? "Pause" : "Play");
-    $("play")
+    play.setAttribute("aria-label", running ? "Pause" : "Play");
+    play
       .querySelector("path")!
       .setAttribute("d", running ? "M6 4h4v16H6zM14 4h4v16h-4z" : "M6 4l13 8-13 8Z");
-    if (!running) clearWord();
+    setFollowing(running);
     $("playing").textContent = message;
   },
   move(index, ended) {
@@ -122,25 +138,25 @@ const player = new Player({
     clock ??= new ArticleClock(player.parts);
     clock.move(ended ? length : index);
     seek.setAttribute("aria-valuetext", `Passage ${index + 1} of ${length}`);
-    $<HTMLButtonElement>("prev").disabled = index === 0;
-    $<HTMLButtonElement>("next").disabled = index + 1 >= player.limit;
+    syncPlaybackControls();
     position(ended ? length : index);
+    if (!ended && !player.playing) clearWord();
     moveTo(ended ? null : index);
   },
   preparing() {
-    $("generation-title").textContent = "Generating audio…";
-    generationDetail.textContent = "";
-    generationProgress.hidden = retry.hidden = true;
-    if (!generation.open) generation.showModal();
-    else cancelGeneration.focus({ preventScroll: true });
+    generationFailure.hidden = true;
+    generationError.textContent = "";
+    generationProgress.max = clock!.total;
+    generationProgress.value = clock!.generated;
+    generationProgress.hidden = false;
+    showGenerationAt(clock!.starts.length - 1);
+    syncPlaybackControls();
   },
   generating: showGeneration,
   buffered: showGenerated,
-  playable() {
-    if (generation.open) hideGeneration();
-    $<HTMLButtonElement>("next").disabled = player.index + 1 >= player.limit;
-  },
+  playable: syncPlaybackControls,
   download(mp3) {
+    hideGeneration();
     const title = $("title").textContent || "Article";
     save.download = title.replace(/[\\/:*?"<>|]/g, "-").slice(0, 100) + ".mp3";
     save.href = URL.createObjectURL(mp3);
@@ -148,13 +164,10 @@ const player = new Player({
   },
   progress: position,
   failed(message) {
-    estimate = null;
-    $("generation-title").textContent = "Audio generation failed";
-    generationDetail.textContent = message;
-    generationProgress.hidden = true;
-    retry.hidden = false;
-    if (!generation.open) generation.showModal();
-    retry.focus({ preventScroll: true });
+    hideGeneration();
+    generationFailure.hidden = false;
+    generationError.textContent = message;
+    syncPlaybackControls();
   },
   word: highlight,
 });
@@ -227,6 +240,7 @@ options.onclick = (event) => {
   options.hidePopover();
 };
 retry.onclick = () => {
+  $("back").focus({ preventScroll: true });
   player.preparePlayback();
   player.retry();
 };
@@ -248,9 +262,9 @@ seek.onkeydown = (event) => {
   event.preventDefault();
   if (player.index + direction < player.limit) player.seek(player.index + direction);
 };
-$<HTMLButtonElement>("prev").onclick = () => player.seek(player.index - 1);
-$<HTMLButtonElement>("next").onclick = () => player.seek(player.index + 1);
-$("play").onclick = () => {
+prev.onclick = () => player.seek(player.index - 1);
+next.onclick = () => player.seek(player.index + 1);
+play.onclick = () => {
   if (player.playing) player.pause();
   else player.play();
 };
@@ -329,11 +343,7 @@ function newArticle() {
   reloadIfIdle();
   url.focus({ preventScroll: true });
 }
-$("back").onclick = cancelGeneration.onclick = newArticle;
-generation.oncancel = (event) => {
-  event.preventDefault();
-  newArticle();
-};
+$("back").onclick = newArticle;
 window.addEventListener("pagehide", () => {
   pendingShare = null;
   resetInput();

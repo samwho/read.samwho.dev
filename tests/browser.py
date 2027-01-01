@@ -392,9 +392,9 @@ def check(browser, profile):
         assert page.text_content("#title") == "An afternoon walk"
         assert TEXT in page.inner_text("#copy")
         assert "Unrelated menu" not in page.inner_text("#copy")
-        page.locator("#generation:modal").wait_for()
+        page.locator("#generation-line").wait_for()
         assert not page.inner_text("#position")
-        page.click("#cancel-generation")
+        page.click("#back")
         assert not page.input_value("#url") and not page.text_content("#copy")
         assert page.url == URL
         check_storage(page)
@@ -484,10 +484,10 @@ def check(browser, profile):
         ]:
             page.set_input_files("#file", {"name": name, "mimeType": mime, "buffer": data})
             page.click("#submit")
-            page.locator("#generation:modal, #error:visible").wait_for()
+            page.locator("#reader:visible, #error:visible").wait_for()
             assert page.is_visible("#reader"), page.inner_text("#error")
             assert TEXT in page.inner_text("#copy")
-            page.click("#cancel-generation")
+            page.click("#back")
             assert not page.input_value("#file") and page.is_hidden("#clear-file")
         ctx.set_offline(False)
         check_storage(page)
@@ -526,7 +526,7 @@ def check(browser, profile):
             assert artwork.value.ok and artwork.value.headers["x-article-type"] == "image/png"
             assert "no-store" in artwork.value.headers["cache-control"]
             assert visits.count(("POST", endpoint)) == 2
-            page.click("#cancel-generation")
+            page.click("#back")
             check_storage(page)
             print(
                 "Real browser CORS failure → streaming relay → local extraction → reader OK."
@@ -603,7 +603,7 @@ def check(browser, profile):
         page.wait_for_function("navigator.mediaSession.metadata?.artwork[0].src.startsWith('data:image/png')")
         assert page.evaluate("navigator.mediaSession.metadata.artwork[0].sizes") == "512x512"
         assert page.evaluate("navigator.mediaSession.metadata.artist") == "example.org"
-        assert page.is_hidden("#generation")
+        assert page.is_hidden("#generation-line")
         src = page.evaluate("clip.src")
         original_size = page.viewport_size
         page.set_viewport_size({"width": 360, "height": 430})
@@ -675,7 +675,8 @@ def check(browser, profile):
         page.fill("#url", "")
         page.fill("#source", TEXT + "\n\nA second paragraph follows.")
         page.click("#submit")
-        page.locator("#generation:modal #retry-generation").wait_for()
+        page.locator("#generation-failure #retry-generation").wait_for()
+        assert page.is_hidden("#generation-line") and page.is_visible("#back")
         assert page.evaluate("audio.paused && !audio.src")
         assert not page.inner_text("#position")
         generated = page.evaluate("window.aligned")
@@ -710,10 +711,18 @@ def check(browser, profile):
         page.wait_for_function(
             "document.querySelector('#copy .spoken')?.textContent !== 'Reading'"
         )
-        page.evaluate("actions.pause()")
+        page.evaluate("""() => {
+            window.pausedWord = document.querySelector('#copy .spoken');
+            window.pausedSentence = pausedWord.closest('.speaking');
+            actions.pause();
+        }""")
         assert not page.inner_text("#playing")
         assert page.get_attribute("#play", "aria-label") == "Play"
-        assert page.locator("#copy p.current, #copy .speaking").count() == 0
+        assert page.evaluate("""() =>
+            document.querySelector('#copy p.current .speaking .spoken') === pausedWord
+            && pausedWord.closest('.speaking') === pausedSentence
+        """)
+        assert page.is_visible("#word-box.visible")
         second = page.locator('[data-index="0"] [data-sentence="1"]')
         second.click()
         assert second.evaluate("sentence => sentence.classList.contains('speaking')")
@@ -756,15 +765,15 @@ def check(browser, profile):
                 if (state) positionOverrides.push(state);
                 setPosition(state);
             };
-            const generation = document.querySelector('#generation');
+            const generation = document.querySelector('#generation-line');
             const seek = document.querySelector('#seek');
             window.sawGeneration = false;
             new MutationObserver(() => {
                 const fill = parseFloat(seek.style.getPropertyValue('--generated'));
-                if (generation.matches(':modal') && generation.innerText.includes('Generating audio…')
+                if (!generation.hidden && generation.textContent.includes('Audio generation')
                     && fill > 0 && fill < 100 && !document.querySelector('#position').textContent
                     && audio.paused && !audio.src && !navigator.mediaSession.metadata
-                    && generation.contains(document.activeElement))
+                    && document.querySelector('#play').disabled)
                     window.sawGeneration = true;
             }).observe(seek, {attributeFilter: ['style']});
         }""")
@@ -777,7 +786,7 @@ def check(browser, profile):
             .startswith("Reading")
         )
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        assert page.evaluate("sawGeneration") and page.is_hidden("#generation")
+        assert page.evaluate("sawGeneration") and page.is_hidden("#generation-line")
         assert page.eval_on_selector("#seek", "s => s.style.getPropertyValue('--generated')") == "100%"
         assert page.locator("footer s-progress, footer .spinner").count() == 0
         # Simulate the OS seeking the finished track while rendering is suspended.
@@ -834,7 +843,14 @@ def check(browser, profile):
         page.wait_for_function('''() => window.resumeSpeech && mp3Frames.length === 2
             && !audio.paused && audio.currentTime > 0''', timeout=30000)
         page.wait_for_selector('[data-index="0"] .spoken')
-        assert page.is_hidden('#generation') and page.is_hidden('#save')
+        assert page.is_visible('#generation-line') and page.is_hidden('#save')
+        assert page.is_enabled('#play') and page.is_visible('#back')
+        page.wait_for_function('''() => {
+            const bar = document.querySelector('#generation-line').getBoundingClientRect();
+            const paragraphs = document.querySelectorAll('#copy p');
+            return bar.top >= paragraphs[1].getBoundingClientRect().bottom
+                && bar.bottom <= paragraphs[2].getBoundingClientRect().top;
+        }''')
         assert not page.inner_text('#position')
         assert page.eval_on_selector('#seek', '''seek => {
             const fill = parseFloat(seek.style.getPropertyValue('--generated'));
@@ -895,8 +911,8 @@ def check(browser, profile):
         page.evaluate('''() => {
             window.interruptions = [];
             audio.addEventListener('pause', () => interruptions.push('pause'));
-            new MutationObserver(() => interruptions.push('modal')).observe(
-                document.querySelector('#generation'), {attributeFilter: ['open']});
+            new MutationObserver(() => interruptions.push('generation failure')).observe(
+                document.querySelector('#generation-failure'), {attributeFilter: ['hidden']});
             delete document.hidden;
             document.dispatchEvent(new Event('visibilitychange'));
             window.rejectAppend = true;
@@ -907,7 +923,7 @@ def check(browser, profile):
         }''')
         page.wait_for_function('window.resumeSpeech && !rejectAppend', timeout=10000)
         page.wait_for_function('at => audio.currentTime > at + 0.5', arg=at, timeout=3000)
-        assert page.is_hidden('#save') and page.is_hidden('#generation')
+        assert page.is_hidden('#save') and page.is_visible('#generation-line')
         assert page.evaluate('audio.src') == original and not page.evaluate('interruptions')
         page.evaluate('resumeSpeech()')
         page.wait_for_selector('#save[href]')
@@ -919,7 +935,8 @@ def check(browser, profile):
             arg=at, timeout=5000,
         )
         assert page.evaluate('audio.src') != original
-        assert page.evaluate('!!actions.seekto && !interruptions.includes("modal")')
+        assert page.is_hidden('#generation-line')
+        assert page.evaluate('!!actions.seekto && !interruptions.includes("generation failure")')
         page.wait_for_selector('[data-index="2"] .spoken', timeout=3000)
         print('Progressive playback, clamped seeking, exact download and rejected append fallback OK.')
         page.reload()

@@ -8,7 +8,6 @@
   --reading-muted: var(--stone-600);
   --reading-current: var(--color-text-primary);
   --word-fill: color-mix(in oklab, var(--color-palette-orange-surface-strong), var(--palette-orange) 30%);
-  --word-glow: color-mix(in srgb, var(--palette-orange) 26%, transparent);
   --top: env(safe-area-inset-top, 0px);
   --bottom: env(safe-area-inset-bottom, 0px);
   --left: max(1rem, env(safe-area-inset-left, 0px));
@@ -26,7 +25,6 @@
     --reading-current: var(--white);
     /* Keep muted text readable when the sliding box leads into the next sentence. */
     --word-fill: color-mix(in oklab, var(--color-palette-orange-surface-strong) 60%, var(--color-palette-orange-surface));
-    --word-glow: color-mix(in srgb, var(--palette-orange) 34%, transparent);
     /* More contrast than the diagram track on a dark page. */
     --color-progress-fill: var(--color-status-info-background-solid);
   }
@@ -416,7 +414,7 @@ article h1 {
   left: 0;
   border-radius: 0.32em;
   background: var(--word-fill);
-  box-shadow: 0 0 0.34em var(--word-glow);
+  transform-origin: top left;
 }
 @media (forced-colors: active) {
   #word-box {
@@ -434,11 +432,6 @@ article h1 {
   #word-box.visible {
     transition-duration: 70ms;
   }
-  #word-box.visible > div {
-    transition:
-      transform var(--slide) ease-out,
-      width var(--slide) ease-out;
-  }
 }
 footer {
   position: fixed;
@@ -446,47 +439,42 @@ footer {
   border-top: 1px solid var(--line);
   padding-block: 0.2rem calc(0.65rem + var(--bottom));
 }
-html:has(#generation[open]) {
-  overflow: hidden;
-}
-#generation {
-  border: 0;
-  padding: 1.25rem;
-  max-width: min(36rem, 100% - 1rem);
-  text-align: center;
-  background: transparent;
-  color: var(--ink);
-}
-#generation::backdrop {
-  background:
-    radial-gradient(ellipse 20rem 10rem, var(--paper), transparent),
-    color-mix(in srgb, var(--paper) 72%, transparent);
-  backdrop-filter: grayscale(1) blur(1.5px);
-}
-#generation h2 {
-  margin: 0;
-  font: 600 clamp(1.65rem, 5vw, 2.5rem)/var(--line-height-tight) var(--font-family-heading);
-}
-#generation-detail {
-  min-height: 1.5em;
-  margin-block: 0.5rem 0.75rem;
-  color: var(--secondary);
-  font-size: 1rem;
-  font-variant-numeric: tabular-nums;
-}
-.generation-actions {
+#generation-line {
+  position: absolute;
+  inset: 0 0 auto;
+  max-inline-size: var(--layout-reading-measure);
+  margin-inline: auto;
   display: flex;
-  justify-content: center;
-  flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-3);
+  color: var(--secondary);
+  pointer-events: none;
+  user-select: none;
+}
+#generation-label {
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-tight);
+}
+#generation-line::before,
+#generation-line::after {
+  content: "";
+  flex: 1;
+  border-block-start: 1px solid currentColor;
+  opacity: 0.45;
 }
 @media (prefers-reduced-motion: no-preference) {
-  #generation[open], #generation[open]::backdrop {
-    transition: opacity 180ms ease-out;
+  #generation-line {
+    transition: transform 380ms var(--motion-ease-out);
   }
 }
-@starting-style {
-  #generation[open], #generation[open]::backdrop { opacity: 0; }
+#generation-failure {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  padding-block-start: 0;
+  color: var(--color-status-danger-foreground);
+  font-size: var(--type-ui-size);
 }
 #playing,
 #position {

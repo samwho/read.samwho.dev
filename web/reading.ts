@@ -9,33 +9,88 @@ const footer = document.querySelector<HTMLElement>("footer")!;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const narration = document.querySelector<HTMLElement>("#narration")!;
 const box = document.querySelector<HTMLElement>("#word-box")!;
+const generationLine = document.querySelector<HTMLElement>("#generation-line")!;
 let parts: Passage[] = [];
 let spans: HTMLSpanElement[] = [];
 let passage: HTMLSpanElement | null = null;
+let generatingParagraph: HTMLElement | null = null;
 let current: HTMLElement | null = null;
 let spoken: HTMLSpanElement | null = null;
 let boxTarget: HTMLSpanElement | null = null;
 let wordSpans: HTMLSpanElement[] = [];
 let sentenceSpans: Iterable<Element> = [];
 let hideBox: number;
+let following = false;
 let middle: number, available: number, scrollTarget: number | undefined;
+
+let boxRects: DOMRect[] = [];
+let boxSlide: Animation | undefined;
+
+function translate(x: number, y: number) {
+  return `translate(${x}px, ${y}px)`;
+}
 
 function placeBox(slideMs = 0) {
   if (!boxTarget) return;
-  // The bounding box of a wrapped word also covers the unrelated text between
-  // its fragments. Paint each inline fragment separately instead.
-  const rects = Array.from(boxTarget.getClientRects()).filter(({ width, height }) => width && height);
+  // A wrapped word needs a separate highlight on each line.
   const origin = narration.getBoundingClientRect();
-  const slide = rects.length === 1 && box.childElementCount === 1 ? slideMs : 0;
-  box.style.setProperty("--slide", slide + "ms");
+  const rects = Array.from(boxTarget.getClientRects())
+    .filter(({ width, height }) => width && height)
+    .map(({ left, top, width, height }) =>
+      new DOMRect(left - origin.left - 3, top - origin.top - 2, width + 6, height + 4));
+  // Scroll and resize notifications can arrive during a slide. Leave it
+  // running if the target hasn't actually moved relative to the narration.
+  if (rects.length === boxRects.length && rects.every((rect, i) => {
+    const old = boxRects[i];
+    return Math.abs(rect.x - old.x) < 0.1 && Math.abs(rect.y - old.y) < 0.1 &&
+      rect.width === old.width && rect.height === old.height;
+  })) return;
+
+  const from = slideMs && !reducedMotion.matches && rects.length === 1 && boxRects.length === 1
+    ? box.firstElementChild?.getBoundingClientRect()
+    : undefined;
+  boxSlide?.cancel();
+  boxSlide = undefined;
+  boxRects = rects;
+
   while (box.childElementCount > rects.length) box.lastElementChild!.remove();
   for (const [i, rect] of rects.entries()) {
     const fragment = (box.children[i] as HTMLElement | undefined) ??
       box.appendChild(document.createElement("div"));
-    fragment.style.width = rect.width + 6 + "px";
-    fragment.style.height = rect.height + 4 + "px";
-    fragment.style.transform = `translate(${rect.left - origin.left - 3}px, ${rect.top - origin.top - 2}px)`;
+    fragment.style.width = rect.width + "px";
+    fragment.style.height = rect.height + "px";
+    const target = translate(rect.x, rect.y);
+    fragment.style.transform = target;
+
+    // Paint at the final size and animate only the transform. If another
+    // word arrives mid-slide, start from what is currently on screen.
+    if (from?.width && from.height) {
+      const start = translate(from.left - origin.left, from.top - origin.top);
+      boxSlide = fragment.animate([
+        { transform: `${start} scale(${from.width / rect.width}, ${from.height / rect.height})` },
+        { transform: `${target} scale(1, 1)` },
+      ], { duration: slideMs, easing: "ease-out" });
+    }
   }
+}
+
+reducedMotion.addEventListener("change", () => {
+  if (reducedMotion.matches) boxSlide?.cancel();
+});
+
+function placeGenerationLine() {
+  if (!generatingParagraph) return;
+  const gap = parseFloat(getComputedStyle(generatingParagraph).marginBlockEnd);
+  const y = generatingParagraph.offsetTop - gap / 2;
+  generationLine.style.transform = `translateY(calc(${y}px - 50%))`;
+}
+
+export function markGeneration(index: number | null) {
+  const paragraph = index === null ? null : spans[index]?.parentElement ?? null;
+  if (generatingParagraph === paragraph) return;
+  generatingParagraph = paragraph;
+  placeGenerationLine();
+  generationLine.hidden = !paragraph;
 }
 
 // Leave only the space needed to keep the final line above the player.
@@ -45,6 +100,7 @@ function layout() {
   available = innerHeight - footer.offsetHeight - top;
   middle = top + available / 2;
   article.style.paddingBlockEnd = `${footer.offsetHeight}px`;
+  placeGenerationLine();
   placeBox();
   centerParagraph();
 }
@@ -98,15 +154,39 @@ export function clearBuffered() {
 
 export function clearWord() {
   clearTimeout(hideBox);
+  boxSlide?.cancel();
+  boxSlide = undefined;
   spoken?.classList.remove("spoken");
   spoken = boxTarget = null;
   for (const span of sentenceSpans) span.classList.remove("speaking");
   sentenceSpans = [];
   current?.classList.remove("current");
   current = null;
+  stopScrolling();
+  box.classList.remove("visible");
+}
+
+function stopScrolling() {
   if (scrollTarget != null) window.scrollTo({ top: scrollY, behavior: "instant" });
   scrollTarget = undefined;
-  box.classList.remove("visible");
+}
+
+export function setFollowing(running: boolean) {
+  if (following === running) return;
+  following = running;
+  if (running) {
+    centerParagraph();
+  } else {
+    stopScrolling();
+    // The box can be sliding ahead of the spoken word. Settle it on that
+    // word so the paused highlight still marks the reading position.
+    boxSlide?.cancel();
+    boxSlide = undefined;
+    if (spoken) {
+      boxTarget = spoken;
+      placeBox();
+    }
+  }
 }
 
 function focusSentence(paragraph: Element, sentence: number) {
@@ -121,14 +201,16 @@ export function selectSentence(index: number, sentence: number) {
 }
 
 export function reset() {
+  markGeneration(null);
   moveTo(null);
   box.replaceChildren();
+  boxRects = [];
   copy.replaceChildren();
   parts = spans = [];
 }
 
 function centerParagraph() {
-  if (!spoken || !current || !(available > 0)) return;
+  if (!following || !spoken || !current || !(available > 0)) return;
   const paragraph = current.getBoundingClientRect();
   const rect = paragraph.height > available ? spoken.getBoundingClientRect() : paragraph;
   const desired = scrollY + rect.top + rect.height / 2 - middle;
@@ -198,7 +280,7 @@ export function highlight(index: number, { word, target, slideMs }: ReturnType<t
   if (boxTarget !== destination) {
     // A late audio-clock update can miss the look-ahead window entirely.
     // Still slide from the previous word instead of jumping at that onset.
-    const slide = box.classList.contains("visible") ? Math.max(85, slideMs) : 0;
+    const slide = box.classList.contains("visible") ? Math.max(115, slideMs) : 0;
     boxTarget = destination;
     placeBox(slide);
     box.classList.add("visible");
