@@ -50,6 +50,7 @@ function position(value: number, time = 0) {
 
 const generation = $<HTMLDialogElement>("generation");
 const retry = $("retry-generation");
+const cancelGeneration = $("cancel-generation");
 const generationProgress = $<HTMLProgressElement>("generation-progress");
 const generationDetail = $("generation-detail");
 let estimate: GenerationEstimate | null = null;
@@ -128,7 +129,7 @@ const player = new Player({
     generationDetail.textContent = "";
     generationProgress.hidden = retry.hidden = true;
     if (!generation.open) generation.showModal();
-    else $("cancel-generation").focus({ preventScroll: true });
+    else cancelGeneration.focus({ preventScroll: true });
   },
   generating: showGeneration,
   buffered: showGenerated,
@@ -218,7 +219,10 @@ options.onclick = (event) => {
   speed.ariaLabel = `Playback speed: ${choice.textContent}`;
   options.hidePopover();
 };
-retry.onclick = () => player.retry();
+retry.onclick = () => {
+  player.preparePlayback();
+  player.retry();
+};
 seek.oninput = () => {
   scrubbing = true;
   seek.style.setProperty("--played", `${(100 * seek.valueAsNumber) / Number(seek.max)}%`);
@@ -302,7 +306,7 @@ function newArticle() {
   reloadIfIdle();
   url.focus({ preventScroll: true });
 }
-$("back").onclick = $("cancel-generation").onclick = newArticle;
+$("back").onclick = cancelGeneration.onclick = newArticle;
 generation.oncancel = (event) => {
   event.preventDefault();
   newArticle();
@@ -373,6 +377,7 @@ form.oninput = () => {
 form.onsubmit = async (event) => {
   event.preventDefault();
   if (submit.disabled || submit.loading) return;
+  player.preparePlayback();
   clearError();
   submit.loading = true;
   voice.disabled = true;
@@ -421,8 +426,11 @@ function receiveShare() {
     const input = sharedInput(hash);
     url.value = input.url;
     source.value = input.text;
-    if (submit.disabled) pendingShare = { url: url.value, text: source.value };
-    else form.requestSubmit();
+    if (submit.disabled) {
+      // Setup can outlast any activation carried into this navigation.
+      if (navigator.userActivation?.isActive) player.preparePlayback();
+      pendingShare = { url: url.value, text: source.value };
+    } else form.requestSubmit();
   } catch (error) {
     $("error").textContent = error instanceof Error ? error.message : String(error);
   }

@@ -111,13 +111,11 @@ export class Player {
     this.events = events;
     this.audio.preload = "auto";
     this.audio.onloadedmetadata = () => this.#applySeek();
-    this.audio.onplaying = () => {
-      if (this.audio.paused || this.#pending != null) return;
-      this.playing = true;
-      this.#ended = false;
-      this.events.state("");
-      this.#session?.update();
-      this.#follow();
+    this.audio.onplaying = () => this.#started();
+    // Recover if native playback resumed without a playing event (e.g. a
+    // seek during startup). Don't run a second clock alongside the RAF loop.
+    this.audio.ontimeupdate = () => {
+      if (!this.#tick && !document.hidden) this.#started();
     };
     this.audio.onpause = () => {
       if (!this.audio.ended && this.audio.paused && this.playing && this.#pending == null)
@@ -149,12 +147,21 @@ export class Player {
     };
     document.addEventListener("visibilitychange", () => {
       // The native media clock keeps running even when rendering is suspended.
-      cancelAnimationFrame(this.#tick);
+      this.#stopFollowing();
       if (!document.hidden && this.#session) {
-        this.#session.update();
-        this.#follow();
+        if (!this.audio.paused) this.#started();
+        else {
+          this.#session.update();
+          this.#sync();
+        }
       }
     });
+  }
+
+  // WebKit associates the user's playback gesture with the media element.
+  // Load it synchronously in the gesture, before fetching or synthesising.
+  preparePlayback() {
+    if (!this.audio.src) this.audio.load();
   }
 
   start(article: Metadata, parts: Passage[], index = 0, play = true) {
@@ -295,33 +302,44 @@ export class Player {
   async play() {
     if (this.playing || !this.#session) return;
     if (this.#ended && this.audio.ended) this.seek(0);
+    // Never wait for metadata to call play(): Safari may need this exact
+    // tap to begin loading. A pending seek is applied as soon as it can be.
+    this.#applySeek();
     this.playing = true;
-    if (this.#pending != null) {
-      this.events.state("Preparing audio…");
-      this.#applySeek();
-    } else {
-      await this.#startAudio();
-    }
-  }
-
-  async #startAudio() {
     const request = ++this.#request;
     try {
       this.audio.playbackRate = this.rate;
       await this.audio.play();
+      if (request === this.#request) this.#started();
     } catch (error) {
       if (request !== this.#request) return;
       this.pause();
-      this.events.state(
-        error instanceof Error && error.name === "NotAllowedError"
-          ? "Audio ready. Tap play to start."
-          : "Couldn’t play audio. Try pressing play again.",
-      );
+      // Blocked autoplay is an ordinary paused state, not a playback error.
+      if (!(error instanceof Error && error.name === "NotAllowedError"))
+        this.events.state("Couldn’t play audio. Try pressing play again.");
     }
   }
 
+  #started() {
+    if (!this.#session || this.audio.paused || this.audio.ended) return;
+    this.#applySeek();
+    if (this.#pending != null || (this.playing && this.#tick)) return;
+    this.playing = true;
+    this.#ended = false;
+    this.events.state("");
+    this.#session.update();
+    this.#follow();
+  }
+
   #sync() {
-    if (this.#pending != null || this.#ended || !this.#clips.length || document.hidden) return;
+    if (
+      this.#pending != null ||
+      this.#ended ||
+      !this.#clips.length ||
+      document.hidden ||
+      this.audio.seeking
+    )
+      return;
     const time = this.time;
     const index = passageAt(this.#clips, time);
     if (index !== this.index) {
@@ -334,8 +352,13 @@ export class Player {
     this.events.progress(index + Math.min(1, offset / clip.duration), offset);
   }
 
-  #follow() {
+  #stopFollowing() {
     cancelAnimationFrame(this.#tick);
+    this.#tick = 0;
+  }
+
+  #follow() {
+    this.#tick = 0;
     this.#sync();
     if (this.playing && !document.hidden && this.#pending == null)
       this.#tick = requestAnimationFrame(() => this.#follow());
@@ -350,7 +373,7 @@ export class Player {
   pause() {
     this.#request++;
     this.playing = false;
-    cancelAnimationFrame(this.#tick);
+    this.#stopFollowing();
     this.audio.pause();
     this.events.state("");
     this.#session?.update();
@@ -369,11 +392,7 @@ export class Player {
     this.#pending = offset;
     this.events.move(this.index, false);
     this.#applySeek();
-    if (this.#pending != null) {
-      this.#request++;
-      this.audio.pause();
-      this.events.state(this.playing ? "Preparing audio…" : "");
-    } else if (!this.playing) this.events.state("");
+    if (!this.playing) this.events.state("");
   }
 
   #applySeek() {
@@ -384,14 +403,12 @@ export class Player {
     this.#pending = null;
     this.audio.currentTime = position;
     this.audio.playbackRate = this.rate;
-    if (this.playing && this.audio.paused) this.#startAudio();
-    else this.#follow();
     this.#session?.update();
   }
 
   #releaseSource() {
     this.#request++;
-    cancelAnimationFrame(this.#tick);
+    this.#stopFollowing();
     if (this.audio.src) {
       URL.revokeObjectURL(this.audio.src);
       this.audio.pause();

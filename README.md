@@ -20,7 +20,7 @@ On the homepage, drag the **Read aloud** bookmarklet to your bookmarks bar or co
 
 On iPhone or iPad, choose [Get Shortcut](https://www.icloud.com/shortcuts/e6dbaf5b4fa54ee8af8f61d21e263851) on the homepage and add **Read Aloud**. On an article, choose **Share → Read Aloud**. The shortcut opens the production reader in a browser, not necessarily in the Home Screen app or its storage.
 
-The reader consumes the fragment once, clears it from the current history entry, and requests the article via the normal browser-first flow after setup. It won't replace typed text or an active article. The same privacy rules for article URLs apply, including the server fallback. If audible autoplay is blocked, the narration stays ready for a tap on **Play**.
+The reader consumes the fragment once, clears it from the current history entry, and requests the article via the normal browser-first flow after setup. It won't replace typed text or an active article. The same privacy rules for article URLs apply, including the server fallback. Playback starts automatically when the browser allows it. Opening a link from Shortcuts doesn’t reliably count as a playback gesture in Safari. If the browser blocks autoplay, **Play** starts the finished file without regenerating it.
 
 ## Run locally
 

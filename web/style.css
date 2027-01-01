@@ -419,15 +419,11 @@ html:has(#generation[open]) {
   font-size: 1rem;
   font-variant-numeric: tabular-nums;
 }
-#generation button {
-  padding: 0.65rem 1rem;
-  border: 0;
-  background: transparent;
-  color: var(--link);
-  font: 500 1rem/1.5 var(--font-family-body);
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
-  cursor: pointer;
+.generation-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
 }
 @media (prefers-reduced-motion: no-preference) {
   #generation[open], #generation[open]::backdrop {

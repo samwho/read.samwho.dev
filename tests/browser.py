@@ -517,10 +517,16 @@ def check(browser, profile):
         assert page.inner_text("#bookmark-code") == bookmark
         page.add_init_script("""
             window.Audio = class extends Audio {
-                constructor() { super(); window.clip = this; }
+                constructor() {
+                    super();
+                    window.clip = this;
+                    // Exercise playback even if the playing event never reaches us.
+                    this.addEventListener('playing', event => event.stopImmediatePropagation());
+                }
+                get readyState() { return this.deferMetadata ? 0 : super.readyState; }
                 play() {
-                    // A fast synthesis can finish within the bookmarklet's
-                    // transient activation. Always deny the first attempt.
+                    // Model gesture-gated playback and metadata deferred until play().
+                    this.deferMetadata = false;
                     if (!this.attempted || !navigator.userActivation.isActive) {
                         this.attempted = true;
                         return Promise.reject(new DOMException("Tap required", "NotAllowedError"));
@@ -534,16 +540,34 @@ def check(browser, profile):
         page.locator("#reader").wait_for()
         assert page.url == URL
         assert page.inner_text("#title") == "An afternoon walk"
-        page.wait_for_function(
-            "document.querySelector('#playing').innerText.includes('Tap play')"
-        )
+        page.wait_for_function("clip.attempted && clip.paused")
+        assert not page.inner_text("#playing")
+        assert page.get_attribute("#play", "aria-label") == "Play"
         page.wait_for_function("navigator.mediaSession.metadata?.artwork[0].src.startsWith('data:image/png')")
         assert page.evaluate("navigator.mediaSession.metadata.artwork[0].sizes") == "512x512"
         assert page.is_hidden("#generation")
         src = page.evaluate("clip.src")
+        original_size = page.viewport_size
+        page.set_viewport_size({"width": 360, "height": 430})
+        play_y = page.locator("#play").bounding_box()["y"]
+        page.evaluate("""() => {
+            clip.deferMetadata = true;
+            const seek = document.querySelector('#seek');
+            seek.valueAsNumber = Number(seek.max) / 2;
+            seek.dispatchEvent(new Event('input'));
+            seek.dispatchEvent(new Event('change'));
+        }""")
         page.click("#play")
         page.wait_for_function("!clip.paused && clip.currentTime > 0")
+        page.wait_for_selector('[data-index="1"] .spoken')
+        page.wait_for_function("scrollY > 0")
+        assert page.get_attribute("#play", "aria-label") == "Pause"
         assert page.evaluate("clip.src") == src
+        assert page.locator("#play").bounding_box()["y"] == play_y
+        page.click("#play")
+        assert page.evaluate("clip.paused")
+        page.set_viewport_size(original_size)
+
         page.reload()
         wait_ready(page, cached=True)
         assert not page.input_value("#url") and page.is_hidden("#reader")
@@ -553,7 +577,7 @@ def check(browser, profile):
         )
         page.wait_for_function("!location.hash")
         assert page.input_value("#source") == TEXT and page.is_hidden("#reader")
-        print("Bookmarklet, blocked autoplay, one-tap playback and clean reload OK.")
+        print("Bookmarklet, blocked autoplay, scrub before play, stable controls and clean reload OK.")
 
         share(page, {"url": LINK, "title": "Shared page", "text": "Description"})
         assert page.inner_text("#title") == "An afternoon walk"

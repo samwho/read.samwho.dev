@@ -168,8 +168,10 @@
         <h2 id="generation-title">Generating audio…</h2>
         <progress class="sr" id="generation-progress" aria-label="Audio generation"></progress>
         <div id="generation-detail"></div>
-        <button id="retry-generation" hidden>Retry</button>
-        <button id="cancel-generation">Cancel</button>
+        <div class="generation-actions">
+          <s-button id="retry-generation" variant="info" size="lg" hidden>Retry</s-button>
+          <s-button id="cancel-generation" size="lg">Cancel</s-button>
+        </div>
       </dialog>
     </main>
     <!-- script -->
