@@ -4,6 +4,7 @@ import { recordFetch, restoreGlobals, stub } from "./stubs.ts";
 import { createHash } from "node:crypto";
 import { ReloadRequired, type Pack } from "../web/offline/packs.ts";
 import { installPdf } from "../web/offline/install.ts";
+import { SetupError, setupFailure } from "../web/offline/errors.ts";
 import { DownloadEstimate } from "../web/estimates.ts";
 
 afterEach(restoreGlobals);
@@ -59,6 +60,96 @@ test("a CDN that ignores Range streams verified checkpoints and resumes at the f
   assert.equal(Math.max(...progress), 8);
   assert.equal(await [...stores.get("read-pack-test")!.values()][0].text(), "abcdefgh");
   assert.equal(stores.has("read-parts-test-model"), false);
+});
+
+test("a cache failure names the operation, not just the current download phase", async () => {
+  const pack: Pack = {
+    key: "test",
+    files: [["vendor/pdf/layout.onnx", 1, "hash"]],
+    chunks: {},
+    remote: {},
+  };
+  stub("caches", {
+    open: () => {
+      throw new TypeError("Internal error");
+    },
+  });
+  await assert.rejects(
+    installPdf(
+      pack,
+      () => {},
+      () => {},
+    ),
+    (error) => {
+      const { message, details } = setupFailure(error, "Checking saved PDF tools…", 2400);
+      assert.match(message, /PDF tools/);
+      assert.match(details, /caches.open · vendor\/pdf\nTypeError: Internal error\n2s/);
+      return true;
+    },
+  );
+});
+
+test("a failed checkpoint keeps quota advice and identifies the part without exposing URLs", async () => {
+  const digest = createHash("sha256").update("a").digest("hex");
+  const pack: Pack = {
+    key: "test",
+    files: [["vendor/pdf/layout.onnx", 2, "model"]],
+    remote: { model: "https://example.org/layout?secret=123" },
+    chunks: {
+      model: [
+        [1, digest],
+        [1, digest],
+      ],
+    },
+  };
+  const calls = recordFetch(() => new Response("aa"));
+  let writes = 0;
+  stub("caches", {
+    open: () => ({
+      keys: () => [],
+      put() {
+        if (++writes === 2)
+          throw new DOMException(`Storage full at ${pack.remote.model}`, "QuotaExceededError");
+      },
+    }),
+  });
+  await assert.rejects(
+    installPdf(
+      pack,
+      () => {},
+      () => {},
+    ),
+    (error) => {
+      const { message, details } = setupFailure(error, "Downloading PDF tools", 8000, "1 / 2 MB");
+      assert.match(message, /Free some space/);
+      assert.match(details, /Cache.put · layout.onnx · part 2\/2/);
+      assert.match(details, /QuotaExceededError/);
+      assert.match(details, /1 \/ 2 MB · 8s/);
+      assert.doesNotMatch(details, /example.org|secret/);
+      return true;
+    },
+  );
+  assert.equal(calls.length, 1);
+});
+
+test("a failed fetch retains HTTP status and retry advice", async () => {
+  const pack: Pack = { key: "test", files: [["runtime.js", 1, "hash"]], chunks: {}, remote: {} };
+  stub("caches", { open: () => ({ keys: () => [] }) });
+  recordFetch(() => new Response(null, { status: 503 }));
+  await assert.rejects(
+    installPdf(
+      pack,
+      () => {},
+      () => {},
+    ),
+    (error) => {
+      assert.ok(error instanceof SetupError);
+      const { message, details } = setupFailure(error, "Downloading PDF tools", 500);
+      assert.match(message, /retry to resume/);
+      assert.match(details, /Fetch · runtime.js\nError: HTTP 503/);
+      return true;
+    },
+  );
 });
 
 test("saved checkpoints do not inflate the transfer rate", () => {

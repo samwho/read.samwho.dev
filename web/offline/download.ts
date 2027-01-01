@@ -1,6 +1,9 @@
 import { digest, ReloadRequired } from "./packs.ts";
+import { attempt, SetupError } from "./errors.ts";
 
 export interface Part {
+  // Logical model filename and part number, never the CDN URL.
+  asset: string;
   path: string;
   length: number;
   // Only complete local files need their HTTP content type preserved.
@@ -44,12 +47,24 @@ export async function fetchFile(
 ) {
   for await (const { target, data, type } of transfer(file, advance, label, signal, fallback)) {
     report?.("Verifying");
-    if ((await digest(data)) !== target.digest)
-      throw new ReloadRequired(`Couldn’t verify ${label}. Reload to get matching files.`);
+    const hash = await attempt(
+      `Couldn’t verify the ${label}. Retry to resume.`,
+      `SHA-256 · ${target.asset}`,
+      () => digest(data),
+    );
+    if (hash !== target.digest)
+      throw new ReloadRequired(`Couldn’t verify ${label}. Reload to get matching files.`, {
+        cause: new Error(`SHA-256 mismatch · ${target.asset}`),
+      });
     report?.("Saving");
-    await target.cache.put(
-      target.checkpoint,
-      response(data, target.length, target.useContentType ? type : null),
+    await attempt(
+      `Couldn’t save the ${label}. Retry, then refresh if it happens again.`,
+      `Cache.put · ${target.asset}`,
+      () =>
+        target.cache.put(
+          target.checkpoint,
+          response(data, target.length, target.useContentType ? type : null),
+        ),
     );
     target.done = true;
   }
@@ -63,12 +78,13 @@ export async function fetchParts(parts: Part[], advance: Advance, label: string)
         await fetchFile(part, advance, label, { signal: cancel.signal, fallback });
         return;
       } catch (error) {
+        const cause = error instanceof SetupError ? error.cause : error;
         if (
           cancel.signal.aborted ||
           attempt >= 2 ||
           navigator.onLine === false ||
           error instanceof ReloadRequired ||
-          (error instanceof Error && error.name === "QuotaExceededError")
+          (cause instanceof Error && cause.name === "QuotaExceededError")
         )
           throw error;
         await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
@@ -111,6 +127,7 @@ async function* transfer(
   signal?.throwIfAborted();
   signal?.addEventListener("abort", abort, { once: true });
   let idle = setTimeout(abort, 30000);
+  let asset = part.asset;
   try {
     // Follow Hugging Face's signed CDN redirect afresh on each attempt.
     // Don't forward credentials, a referrer, or any article data.
@@ -139,6 +156,7 @@ async function* transfer(
     const reader = res.body.getReader();
     let pending: Uint8Array = new Uint8Array();
     for (const target of targets) {
+      asset = target.asset;
       const data = target.done ? null : new Uint8Array(target.length);
       let offset = 0;
       while (offset < target.length) {
@@ -166,11 +184,10 @@ async function* transfer(
   } catch (cause) {
     const reason = controller.signal.aborted ? "stalled" : "failed";
     const source = range ? " from Hugging Face" : "";
-    throw new Error(
+    throw new SetupError(
       `Download of ${label}${source} ${reason}. Check your connection and retry to resume.`,
-      {
-        cause,
-      },
+      `Fetch · ${asset}`,
+      cause,
     );
   } finally {
     controller.abort();

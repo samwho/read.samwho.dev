@@ -1,5 +1,6 @@
 import { DownloadEstimate } from "./estimates.ts";
 import { ReloadRequired } from "./offline/packs.ts";
+import { setupFailure } from "./offline/errors.ts";
 
 import type { Progress } from "../components/Progress";
 
@@ -8,6 +9,11 @@ const setup = $("setup");
 const status = $("status");
 const progress = $("progress") as Progress;
 const retry = $("retry");
+const details = $("setup-error");
+
+function amount(bytes: number, total: number) {
+  return (bytes / 1e6).toFixed(1) + " / " + (total / 1e6).toFixed(1) + " MB";
+}
 
 // Report stages as they actually start. Sample bytes on a clock instead of
 // updating the DOM on every chunk (or announcing every file to screen readers).
@@ -16,9 +22,9 @@ export function loading() {
   let step = started;
   let message = "";
   let transfer:
-    | { label: string; bytes: number; total: number; phase: string; receiving: boolean }
-    | undefined;
+    { label: string; bytes: number; total: number; phase: string; receiving: boolean } | undefined;
   let estimate: DownloadEstimate | undefined;
+  details.textContent = "";
   retry.hidden = true;
   setup.hidden = true;
 
@@ -72,7 +78,7 @@ export function loading() {
           : "Downloading " + label;
       progress.value = bytes;
       $("percent").textContent = Math.floor((100 * bytes) / total) + "%";
-      $("amount").textContent = (bytes / 1e6).toFixed(1) + " / " + (total / 1e6).toFixed(1) + " MB";
+      $("amount").textContent = amount(bytes, total);
       $("estimate").textContent = local ? elapsed : waiting ? `No data for ${seconds}s` : speed;
     } else {
       $("percent").textContent = elapsed;
@@ -83,17 +89,16 @@ export function loading() {
   const timer = setInterval(tick, 200);
   function finish(error?: unknown, retryAction?: () => void) {
     clearInterval(timer);
+    const stage = transfer ? transfer.phase + " " + transfer.label : message;
+    const received = transfer && amount(transfer.bytes, transfer.total);
     clearTransfer();
     setup.hidden = !error;
     status.textContent = "";
     if (!error) return;
     console.warn(error);
-    status.textContent =
-      error instanceof Error && error.name === "QuotaExceededError"
-        ? "Not enough space for offline files. Free some space and retry."
-        : error instanceof Error
-          ? error.message
-          : String(error);
+    const failure = setupFailure(error, stage, performance.now() - started, received);
+    status.textContent = failure.message;
+    details.textContent = failure.details;
     const reload = error instanceof ReloadRequired;
     retry.textContent = reload ? "Reload" : "Retry";
     retry.hidden = false;

@@ -68,9 +68,27 @@ def check(browser, server):
     context = browser.new_context()
     context.set_default_timeout(10000)
     page = context.new_page()
+    # Fail the model write once, without affecting the worker's own shell cache.
+    page.add_init_script("""{
+        const put = Cache.prototype.put;
+        Cache.prototype.put = function(key, response) {
+            if (String(key).endsWith('/test.bin')) {
+                Cache.prototype.put = put;
+                return Promise.reject(new TypeError('Internal error'));
+            }
+            return put.call(this, key, response);
+        };
+    }""")
     page.goto(origin)
     ready = "!document.querySelector('#url').disabled"
+    page.locator("#retry").wait_for()
+    assert "save the speech model" in page.inner_text("#status")
+    details = page.inner_text("#setup-error")
+    assert "Cache.put · test.bin" in details and "TypeError: Internal error" in details
+    assert "MB" in details and "app " in details
+    page.click("#retry")
     page.wait_for_function(ready)
+    assert not page.text_content("#setup-error")
     assert page.title().startswith("Release 1:")
     draft = context.new_page()
     draft.goto(origin)

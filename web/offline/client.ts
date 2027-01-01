@@ -1,4 +1,5 @@
 import type { Report } from "../types.ts";
+import { attempt, SetupError } from "./errors.ts";
 import { ReloadRequired, type Inventory } from "./packs.ts";
 
 const workerURL = new URL("./sw.js", import.meta.url).href;
@@ -12,7 +13,7 @@ async function latestWorker() {
     cache: "no-store",
     signal: AbortSignal.timeout(8000),
   });
-  if (!response.ok) throw new Error("Couldn’t check the reader version.");
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const { version, installed } = await response.json();
   if (typeof version !== "string" || !/^[a-f0-9]{16}$/.test(version))
     throw new Error("Invalid reader version.");
@@ -41,6 +42,25 @@ function checkForUpdate() {
     });
 }
 
+// Safari can leave registration pending before the activation timer even starts.
+async function workerStep<T>(operation: string, run: () => Promise<T>) {
+  return attempt(
+    "Couldn’t start the offline reader. Retry, then refresh if it happens again.",
+    `Service worker · ${operation}`,
+    async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Timed out after 30s")), 30000);
+      });
+      try {
+        return await Promise.race([run(), timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  );
+}
+
 // A forced refresh bypasses the worker for this navigation, even if every
 // model is cached. Registering an already active worker won't fire activate.
 async function connect(report: Report) {
@@ -52,16 +72,18 @@ async function connect(report: Report) {
   }
 
   report("Connecting to the offline reader…");
-  let registration = await workers.getRegistration();
+  let registration = await workerStep("getRegistration", () => workers.getRegistration());
   const reconnect = isReader(registration?.active);
   if (!reconnect) {
     report("Starting the offline reader…");
-    try {
-      const { script } = await latestWorker();
-      registration = await workers.register(script, { updateViaCache: "none" });
-    } catch {
-      throw new Error("Couldn’t start the reader. Check your connection and allow site storage.");
-    }
+    const { script } = await attempt(
+      "Couldn’t check the reader version. Check your connection and retry.",
+      "Fetch · version.json",
+      latestWorker,
+    );
+    registration = await workerStep("register", () =>
+      workers.register(script, { updateViaCache: "none" }),
+    );
     report("Saving the reader for offline use…");
   }
   if (controlled()) return;
@@ -76,7 +98,10 @@ async function connect(report: Report) {
             ? new ReloadRequired(
                 "The offline reader didn’t respond. Try a normal reload, not a hard refresh.",
               )
-            : new Error("Saving the offline reader timed out. Check your connection and retry."),
+            : new SetupError(
+                "Saving the offline reader timed out. Check your connection and retry.",
+                "Service worker · activation timeout",
+              ),
         ),
       reconnect ? 8000 : 60000,
     );
@@ -101,7 +126,12 @@ async function connect(report: Report) {
         "statechange",
         (event) => {
           if ((event.target as ServiceWorker).state === "redundant")
-            finish(new Error("Couldn’t save the reader. Check your connection and free space."));
+            finish(
+              new SetupError(
+                "Couldn’t save the reader. Check your connection and free space.",
+                "Service worker · install became redundant",
+              ),
+            );
         },
         { signal },
       );
@@ -111,20 +141,30 @@ async function connect(report: Report) {
 
 export async function startOffline(report: Report): Promise<Inventory> {
   if (!isSecureContext || !navigator.serviceWorker || !window.caches) {
-    throw new Error("Open the reader over HTTPS or localhost to enable offline speech.");
+    const missing = !isSecureContext
+      ? "Secure context"
+      : !navigator.serviceWorker
+        ? "Service workers"
+        : "Cache Storage";
+    throw new SetupError(
+      "Open the reader over HTTPS in a browser that allows site storage.",
+      missing + " unavailable",
+    );
   }
   await connect(report);
   report("Opening the model list…");
   try {
     const response = await fetch("./vendor/packs.json", { signal: AbortSignal.timeout(15000) });
-    if (response.ok) {
-      const { packs } = await response.json();
-      if (packs?.runtime && packs.phonon) return packs;
-    }
-  } catch {
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const { packs } = await response.json();
+    if (!packs?.runtime || !packs.phonon) throw new Error("Invalid model list");
+    return packs;
+  } catch (cause) {
     // A missing or unreadable shell needs a reload, not another pack download.
+    throw new ReloadRequired("Couldn’t open the model list. Reconnect and reload the reader.", {
+      cause,
+    });
   }
-  throw new ReloadRequired("Couldn’t open the model list. Reconnect and reload the reader.");
 }
 
 // A draft or an open article can defer the reload. The page calls the
