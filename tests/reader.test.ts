@@ -5,7 +5,14 @@ import type { Article, EncodeResult } from "../web/types.ts";
 import { createHash } from "node:crypto";
 import { installPdf, ReloadRequired } from "../web/storage.ts";
 import { pageBlocks } from "../web/pdf.ts";
-import { readDocument, passages, importArticle, sharedInput, sharedLink } from "../web/articles.ts";
+import {
+  readDocument,
+  passages,
+  importArticle,
+  sharedInput,
+  sharedLink,
+  siteIcons,
+} from "../web/articles.ts";
 import { wordFrame, wordStarts, estimate, trimPadding } from "../web/timing.ts";
 import { DownloadEstimate } from "../web/download.ts";
 import { ArticleClock, GenerationEstimate } from "../web/clock.ts";
@@ -144,15 +151,15 @@ test("generation ETA measures words within passages, not passage count or playba
   assert.deepEqual(retry.sample(31000, clock, 1, 10), { done: 20, seconds: 8 });
 });
 
-test("article clock uses measured audio and estimates only missing words", () => {
+test("article clock stays blank until the last passage has a measured duration", () => {
   const clock = new ArticleClock([2, 6, 4].map((length) => ({ words: Array(length) })));
-  assert.equal(clock.label(0), "0:00 / --:--");
+  assert.equal(clock.label(0), "");
   clock.add(0, 1);
-  assert.equal(clock.label(0), "0:00 / ≈0:06");
+  assert.equal(clock.label(0), "");
   clock.move(2);
-  clock.add(2, 5);
-  assert.equal(clock.label(1.5), "≈0:08 / ≈0:12");
   clock.add(1, 8);
+  assert.equal(clock.label(1.5), "");
+  clock.add(2, 5);
   assert.equal(clock.label(1.5), "0:10 / 0:14");
   clock.move(3);
   assert.equal(clock.label(0), "0:14 / 0:14");
@@ -168,30 +175,23 @@ test("the media clock can skip many passages in either direction after suspensio
   assert.equal(passageAt(clips, 1.249), 0);
 });
 
-test("progressive playback receives the same continuous MP3 as the download", async () => {
+test("multiple passages produce one continuous MP3 without intermediate playback", async () => {
   const { Mp3Encoder } = await import("@breezystack/lamejs");
   const worker = new Worker(new URL("../web/mp3.ts", import.meta.url));
   const samples = Float32Array.from({ length: 24000 }, (_, i) => Math.sin(i / 10) / 2);
-  const chunks: ArrayBuffer[] = [];
   const result = new Promise<Blob>((resolve, reject) => {
     worker.onerror = reject;
     worker.onmessage = ({ data }: MessageEvent<EncodeResult>) => {
       if (data instanceof Blob) resolve(data);
-      else if ("error" in data) reject(new Error(data.error));
-      else chunks.push(data.bytes);
+      else reject(new Error(data.error));
     };
   });
-  worker.postMessage({ blob: encodeWav(samples.slice(0, 7300)), last: false, stream: true });
+  worker.postMessage({ blob: encodeWav(samples.slice(0, 7300)), last: false });
   worker.postMessage({
     blob: await compressClip(encodeWav(samples.slice(7300))),
     last: true,
-    stream: true,
   });
   const audio = await result.finally(() => worker.terminate());
-  assert.equal(chunks.length, 2);
-  assert.ok(chunks[0].byteLength > 0);
-  const playback = new Blob(chunks);
-  assert.deepEqual(await playback.arrayBuffer(), await audio.arrayBuffer());
   assert.equal(audio.type, "audio/mpeg");
   const encoder = new Mp3Encoder(1, 24000, 64);
   const pcm = Int16Array.from(samples, (n) => Math.round(n * 32768));
@@ -339,6 +339,27 @@ test("the URL field defaults to HTTPS and respects an explicit HTTP scheme", asy
   assert.equal(requests.length, 4);
   assert.equal((await importArticle({ text: "example.org/story" })).text, "example.org/story");
   assert.equal(requests.length, 4);
+});
+
+test("artwork uses only public same-site icons, never the private article query", () => {
+  const page = new URL("https://example.org/blog/post?token=private#heading");
+  assert.deepEqual(
+    siteIcons(page, [
+      "https://tracker.example/f.png",
+      "data:image/png,abc",
+      "//localhost/",
+      "#fragment",
+      "https://user:pass@example.org/favicon.ico",
+      "./touch.png#icon",
+      "/icon.svg",
+    ]),
+    [
+      "https://example.org/blog/touch.png",
+      "https://example.org/icon.svg",
+      "https://example.org/favicon.ico",
+    ],
+  );
+  assert.deepEqual(siteIcons(new URL("http://127.0.0.1/news")), []);
 });
 
 test("a blocked page gets one same-origin POST containing only the URL without a fragment", async () => {

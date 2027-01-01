@@ -23,6 +23,7 @@ async function loadUrl(target: URL, report: Report, preparePdf: PreparePdf) {
   target.hash = "";
   report("Fetching the article in your browser…");
   let response;
+  let relay = false;
   try {
     response = await fetch(target, {
       mode: "cors",
@@ -38,14 +39,37 @@ async function loadUrl(target: URL, report: Report, preparePdf: PreparePdf) {
   } catch {
     if (offline()) throw new Error(offlineMessage);
     response = await fetchArticle(target, report);
+    relay = true;
   }
   const { bytes, pdf } = await readDocument(response);
+  const page = !relay && response.url ? new URL(response.url) : target;
+  let result: ExtractedArticle;
   if (pdf) {
     await preparePdf();
-    return extractPdf(bytes, report);
+    result = await extractPdf(bytes, report);
+  } else {
+    report("Extracting the article text…");
+    result = await parse(bytes, page.href);
   }
-  report("Extracting the article text…");
-  return parse(bytes, target.href);
+  return { ...result, icons: { urls: siteIcons(page, result.icons), relay } };
+}
+
+// Never follow arbitrary third-party artwork links or forward the article's
+// query string to a favicon service. Prefer an Apple touch icon if provided.
+export function siteIcons(page: URL, links: string[] = []) {
+  if (!publicLink(page) || !/^https?:$/.test(page.protocol)) return [];
+  const urls = new Set<string>();
+  for (const link of links) {
+    if (!link.trim() || /^[?#]/.test(link) || !URL.canParse(link, page)) continue;
+    const icon = new URL(link, page);
+    if (icon.origin !== page.origin || icon.username || icon.password || !publicLink(icon))
+      continue;
+    icon.hash = "";
+    urls.add(icon.href);
+    if (urls.size === 2) break;
+  }
+  urls.add(new URL("/favicon.ico", page).href);
+  return [...urls];
 }
 
 function publicLink(target: URL) {
@@ -182,6 +206,7 @@ export async function importArticle(
 
   let title = "";
   let author: string | undefined;
+  let icons: Article["icons"];
   if (url) {
     // Infer HTTPS only for a bare domain, not relative paths or other schemes.
     const address = url.replace(/^\/\//, "");
@@ -193,6 +218,7 @@ export async function importArticle(
     const result = await loadUrl(target, report, preparePdf);
     title = result.title?.trim().slice(0, 250) || target.hostname;
     author = result.author?.trim().slice(0, 250);
+    icons = result.icons;
     text = result.text;
   }
   text = text
@@ -203,7 +229,7 @@ export async function importArticle(
   if (!/[\p{L}\p{N}]/u.test(text))
     throw new Error("No readable text found. Try pasting the article.");
   if (text.length > 100000) throw new Error("Please keep articles under 100,000 characters.");
-  return author ? { title, author, text } : { title, text };
+  return icons ? { title, author, text, icons } : { title, text };
 }
 
 // Leave headroom below Phonon's 240-token ceiling: very long utterances

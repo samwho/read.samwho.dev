@@ -24,6 +24,7 @@ dependencies = [
 name = "article"
 version = "0.1.0"
 dependencies = [
+ "dom_query",
  "regex",
  "rs-trafilatura",
  "serde_json",

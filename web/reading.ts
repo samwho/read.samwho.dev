@@ -8,7 +8,6 @@ const header = document.querySelector<HTMLElement>("header")!;
 const footer = document.querySelector<HTMLElement>("footer")!;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const narration = document.querySelector<HTMLElement>("#narration")!;
-const line = document.querySelector<HTMLElement>("#generation-line")!;
 const box = document.querySelector<HTMLElement>("#word-box")!;
 let parts: Passage[] = [];
 let spans: HTMLSpanElement[] = [];
@@ -16,21 +15,10 @@ let passage: HTMLSpanElement | null = null;
 let current: HTMLElement | null = null;
 let spoken: HTMLSpanElement | null = null;
 let boxTarget: HTMLSpanElement | null = null;
-let synthesizing: HTMLSpanElement | null = null;
 let wordSpans: HTMLSpanElement[] = [];
 let sentenceSpans: Iterable<Element> = [];
-let hideLine: number, hideBox: number;
+let hideBox: number;
 let middle: number, available: number, scrollTarget: number | undefined;
-
-// Both markers live in article coordinates, so scrolling doesn't require
-// an animation loop. Re-measure when the column wraps or its fonts change.
-function placeLine() {
-  if (!synthesizing) return;
-  const paragraph = synthesizing.parentElement!;
-  const gap = parseFloat(getComputedStyle(paragraph).marginBottom);
-  const y = paragraph.offsetTop - gap / 2;
-  line.style.transform = `translateY(calc(${y}px - 50%))`;
-}
 
 function placeBox() {
   if (!boxTarget) return;
@@ -48,7 +36,6 @@ function layout() {
   available = innerHeight - footer.offsetHeight - top;
   middle = top + available / 2;
   article.style.paddingBlockEnd = `${footer.offsetHeight}px`;
-  placeLine();
   placeBox();
   centerParagraph();
 }
@@ -56,18 +43,6 @@ function layout() {
 const observer = new ResizeObserver(layout);
 for (const element of [header, title, narration, footer]) observer.observe(element);
 window.addEventListener("resize", layout);
-
-export function generating(index: number | null) {
-  clearTimeout(hideLine);
-  synthesizing = index === null ? null : spans[index];
-  if (!synthesizing) {
-    // The worker briefly goes idle between consecutive passages.
-    hideLine = setTimeout(() => line.classList.remove("visible"), 100);
-    return;
-  }
-  placeLine();
-  line.classList.add("visible");
-}
 
 export function render(article: Article, passages: Passage[]) {
   moveTo(null);
@@ -128,9 +103,6 @@ export function clearWord() {
 
 export function reset() {
   moveTo(null);
-  generating(null);
-  line.classList.remove("visible");
-  line.style.removeProperty("transform");
   box.style.removeProperty("transform");
   copy.replaceChildren();
   parts = spans = [];

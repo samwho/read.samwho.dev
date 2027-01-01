@@ -97,7 +97,6 @@
         <article tabindex="-1" aria-label="Article">
           <h1 id="title" hidden></h1>
           <div id="narration">
-            <div id="generation-line" aria-hidden="true">audio generation</div>
             <div id="word-box" aria-hidden="true"></div>
             <div id="copy"></div>
           </div>
@@ -106,14 +105,12 @@
           <div class="player">
             <input id="seek" type="range" min="0" value="0" step="any" aria-label="Passage" />
             <div class="controls">
-              <div class="player-status">
-                <span id="playing" role="status"></span>
-                <span id="generation" hidden>
-                  Generating audio…
-                  <progress class="sr" id="generation-progress" aria-label="Audio generation"></progress>
-                </span>
-                <button id="retry-generation" hidden>Retry generation</button>
-              </div>
+              <a id="save" download aria-label="Download MP3" title="Download MP3">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 3v12m-5-5 5 5 5-5M4 15v3a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/>
+                </svg>
+              </a>
+              <span id="playing" role="status"></span>
               <button id="speed" popovertarget="speed-options" aria-label="Playback speed: 1×">1×</button>
               <button id="prev" aria-label="Previous passage">
                 <svg viewBox="0 0 24 24"><path d="M5 5v14m14-14L9 12l10 7Z" /></svg>
@@ -124,25 +121,7 @@
               <button id="next" aria-label="Next passage">
                 <svg viewBox="0 0 24 24"><path d="M19 5v14M5 5l10 7-10 7Z" /></svg>
               </button>
-              <div class="playback-time">
-                <span id="position"></span>
-                <div id="audio-download">
-                  <button id="save-pending" aria-label="MP3 download status"
-                    popovertarget="save-hint" popovertargetaction="show" aria-expanded="false">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#download-icon"/></svg>
-                  </button>
-                  <div id="save-hint" role="tooltip" popover="auto">
-                    You can download the MP3 once the audio has finished generating.
-                    <span id="generation-detail"></span>
-                  </div>
-                  <a id="save" download hidden aria-label="Download MP3" title="Download MP3">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path id="download-icon" d="M12 3v12m-5-5 5 5 5-5M4 15v3a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/>
-                    </svg>
-                  </a>
-                  <button id="retry-export" hidden>Retry MP3</button>
-                </div>
-              </div>
+              <span id="position"></span>
             </div>
             <div id="speed-options" popover="auto" role="group" aria-label="Playback speed">
               <button value="0.8" aria-pressed="false">0.8×</button>
@@ -160,6 +139,13 @@
           </div>
         </footer>
       </section>
+      <dialog id="generation" aria-labelledby="generation-title" aria-describedby="generation-detail">
+        <h2 id="generation-title">Generating audio…</h2>
+        <progress class="sr" id="generation-progress" aria-label="Audio generation"></progress>
+        <div id="generation-detail"></div>
+        <button id="retry-generation" hidden>Retry</button>
+        <button id="cancel-generation">Cancel</button>
+      </dialog>
     </main>
     <!-- script -->
   </body>

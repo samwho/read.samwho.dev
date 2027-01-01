@@ -1,9 +1,11 @@
 export interface Metadata {
   title: string;
   author?: string;
+  artwork?: Promise<string | undefined>;
 }
 
 export interface Article extends Metadata {
+  icons?: { urls: string[]; relay: boolean };
   text: string;
 }
 
@@ -17,6 +19,7 @@ export interface Passage {
 export interface ExtractedArticle {
   title?: string | null;
   author?: string | null;
+  icons?: string[];
   text: string;
 }
 
@@ -54,7 +57,6 @@ export type SpeechMessage =
 export interface EncodeRequest {
   blob: Blob;
   last: boolean;
-  stream: boolean;
 }
 
-export type EncodeResult = WorkerResult<Blob | { bytes: ArrayBuffer }>;
+export type EncodeResult = WorkerResult<Blob>;

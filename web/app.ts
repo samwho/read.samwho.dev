@@ -1,21 +1,13 @@
 import "../components/index.ts";
 import { importArticle, sharedInput } from "./articles.ts";
+import { loadArtwork } from "./artwork.ts";
 import { loading } from "./loading.ts";
 import { checkForUpdate, installPdf, installPacks, startOffline } from "./storage.ts";
 import { groups } from "./voices.ts";
 import { Player } from "./player.ts";
 import { ArticleClock, GenerationEstimate } from "./clock.ts";
 import { remaining } from "./download.ts";
-import {
-  buffered,
-  clearBuffered,
-  clearWord,
-  generating,
-  highlight,
-  moveTo,
-  render,
-  reset,
-} from "./reading.ts";
+import { buffered, clearBuffered, clearWord, highlight, moveTo, render, reset } from "./reading.ts";
 
 import type { Button } from "../components/Button";
 import type { Select } from "../components/Select";
@@ -34,44 +26,11 @@ let pendingShare: ReturnType<typeof sharedInput> | null = null;
 
 const seek = $<HTMLInputElement>("seek");
 const save = $<HTMLAnchorElement>("save");
-const pending = $("save-pending");
-const hint = $("save-hint");
-const retryExport = $("retry-export");
-
-// Native popover activation handles taps, keyboard activation and light dismiss.
-// Align to the timer even when the player wraps onto another row.
-hint.onbeforetoggle = (event) => {
-  if (event.newState !== "open") return;
-  const rect = pending.getBoundingClientRect();
-  hint.style.right = `${document.documentElement.clientWidth - rect.right}px`;
-  hint.style.bottom = `${innerHeight - rect.top}px`;
-};
-hint.ontoggle = () => pending.setAttribute("aria-expanded", String(hint.matches(":popover-open")));
-pending.onpointerenter = (event) => {
-  if (event.pointerType === "mouse") hint.showPopover();
-};
-pending.onfocus = () => {
-  if (pending.matches(":focus-visible")) hint.showPopover();
-};
-$("audio-download").onpointerleave = (event) => {
-  if (event.pointerType === "mouse" && !pending.matches(":focus-visible")) hint.hidePopover();
-};
-pending.onblur = () => hint.hidePopover();
-window.addEventListener("resize", () => hint.hidePopover());
-
-function showDownloadControl(control: HTMLElement) {
-  hint.hidePopover();
-  for (const item of [pending, save, retryExport]) item.hidden = item !== control;
-}
-
-retryExport.onclick = () => {
-  showDownloadControl(pending);
-  player.retryExport();
-};
 let scrubbing = false;
 
 let clock: ArticleClock | null = null;
 let metadata: Metadata | null = null;
+let artworkRequest: AbortController | null = null;
 let offset = 0;
 const timeLabel = $("position");
 
@@ -89,14 +48,15 @@ function position(value: number, time = 0) {
   seek.style.setProperty("--played", `${(100 * value) / Number(seek.max)}%`);
 }
 
-const generation = $("generation");
+const generation = $<HTMLDialogElement>("generation");
+const retry = $("retry-generation");
 const generationProgress = $<HTMLProgressElement>("generation-progress");
 const generationDetail = $("generation-detail");
 let estimate: GenerationEstimate | null = null;
 
 function hideGeneration() {
   estimate = null;
-  generation.hidden = true;
+  generation.close();
   generationDetail.textContent = "";
 }
 
@@ -105,17 +65,16 @@ function fillGenerated(value: number) {
   seek.style.setProperty("--generated", `${(100 * value) / Number(seek.max)}%`);
 }
 
-function showGeneration(index: number | null, words = 0) {
-  if (!words) generating(index);
-  if (index == null || !clock) return;
+function showGeneration(index: number, words: number) {
+  if (!clock) return;
   const now = performance.now();
   estimate ??= new GenerationEstimate(now, clock.generated);
   const { done, seconds } = estimate.sample(now, clock, index, words);
   fillGenerated(index + (done - clock.generated) / clock.words[index]);
+  generationProgress.hidden = false;
   generationProgress.max = clock.total;
   generationProgress.value = done;
   generationDetail.textContent = seconds == null ? "" : `About ${remaining(seconds)} left.`;
-  generation.hidden = false;
 }
 
 // Time spent suspended by the OS isn't a measure of synthesis speed.
@@ -131,22 +90,17 @@ function resetGeneration() {
   scrubbing = false;
   seek.style.removeProperty("--generated");
   seek.removeAttribute("title");
-  $("retry-generation").hidden = true;
-  showDownloadControl(pending);
+  timeLabel.textContent = "";
   if (save.hasAttribute("href")) URL.revokeObjectURL(save.href);
   save.removeAttribute("href");
 }
 
 function showGenerated(index: number, count: number, duration: number) {
   clock!.add(index, duration);
-  showTime();
   buffered(index);
-  const length = player.parts.length;
   fillGenerated(count);
-  if (count === length) {
-    hideGeneration();
-    $("retry-generation").hidden = true;
-  }
+  generationProgress.value = clock!.generated;
+  if (count === player.parts.length) generationDetail.textContent = "";
 }
 
 const player = new Player({
@@ -169,21 +123,30 @@ const player = new Player({
     position(ended ? length : index);
     moveTo(ended ? null : index);
   },
+  preparing() {
+    $("generation-title").textContent = "Generating audio…";
+    generationDetail.textContent = "";
+    generationProgress.hidden = retry.hidden = true;
+    if (!generation.open) generation.showModal();
+    else $("cancel-generation").focus({ preventScroll: true });
+  },
   generating: showGeneration,
   buffered: showGenerated,
   download(mp3) {
     const title = $("title").textContent || "Article";
     save.download = title.replace(/[\\/:*?"<>|]/g, "-").slice(0, 100) + ".mp3";
     save.href = URL.createObjectURL(mp3);
-    showDownloadControl(save);
-  },
-  exportFailed() {
-    showDownloadControl(retryExport);
+    showTime();
+    hideGeneration();
   },
   progress: position,
-  failed() {
-    hideGeneration();
-    $("retry-generation").hidden = false;
+  failed(message) {
+    estimate = null;
+    $("generation-title").textContent = "Audio generation failed";
+    generationDetail.textContent = message;
+    generationProgress.hidden = true;
+    retry.hidden = false;
+    retry.focus({ preventScroll: true });
   },
   word: highlight,
 });
@@ -255,10 +218,7 @@ options.onclick = (event) => {
   speed.ariaLabel = `Playback speed: ${choice.textContent}`;
   options.hidePopover();
 };
-$("retry-generation").onclick = () => {
-  $("retry-generation").hidden = true;
-  player.retry();
-};
+retry.onclick = () => player.retry();
 seek.oninput = () => {
   scrubbing = true;
   seek.style.setProperty("--played", `${(100 * seek.valueAsNumber) / Number(seek.max)}%`);
@@ -311,6 +271,10 @@ function read(article: Article, parts: Passage[]) {
   $("title").textContent = article.title;
   $("title").hidden = !article.title;
   metadata = { title: article.title, author: article.author };
+  if (article.icons?.urls.length && navigator.mediaSession && globalThis.MediaMetadata) {
+    artworkRequest = new AbortController();
+    metadata.artwork = loadArtwork(article.icons, artworkRequest.signal);
+  }
   const rendered = render(article, parts);
   seek.max = String(rendered.length);
   seek.disabled = rendered.length === 1;
@@ -324,6 +288,8 @@ function closeArticle() {
   resetGeneration();
   player.parts = [];
   metadata = null;
+  artworkRequest?.abort();
+  artworkRequest = null;
   reset();
   $("title").textContent = "";
   $("actions").prepend(voice);
@@ -331,10 +297,15 @@ function closeArticle() {
   $("home").hidden = false;
   window.scrollTo(0, 0);
 }
-$("back").onclick = () => {
+function newArticle() {
   closeArticle();
   reloadIfIdle();
   url.focus({ preventScroll: true });
+}
+$("back").onclick = $("cancel-generation").onclick = newArticle;
+generation.oncancel = (event) => {
+  event.preventDefault();
+  newArticle();
 };
 window.addEventListener("pagehide", () => {
   pendingShare = null;

@@ -2,7 +2,7 @@ import { defaultVoice } from "./voices.ts";
 import { wordFrame, wordStarts, trimPadding } from "./timing.ts";
 
 import { compressClip } from "./clips.ts";
-import { Mp3Stream, mediaControls } from "./media.ts";
+import { mediaControls } from "./media.ts";
 
 import type {
   EncodeRequest,
@@ -18,13 +18,13 @@ import type {
 interface PlayerEvents {
   state: Report;
   move(index: number, ended: boolean): void;
-  generating(index: number | null, words?: number): void;
+  preparing(): void;
+  generating(index: number, words: number): void;
   buffered(index: number, count: number, duration: number): void;
   progress(value: number, offset: number): void;
   word(index: number, frame: ReturnType<typeof wordFrame>): void;
   download(mp3: Blob): void;
-  exportFailed(): void;
-  failed(): void;
+  failed(message: string): void;
 }
 
 interface Clip {
@@ -97,12 +97,11 @@ export class Player {
   #settings = speechSettings(location.search);
   #cpuOnly = false;
   #clips: Clip[] = [];
-  #encoder?: Worker | null;
-  #stream: Mp3Stream | null = null;
-  #file: Blob | null = null;
+  #encoder: Worker | null = null;
+  #article: Metadata | null = null;
+  #autoplay = true;
   #session: ReturnType<typeof mediaControls> | null = null;
   #pending: number | null = null;
-  #failed = false;
   #ended = false;
   #job = new AbortController();
   #tick = 0;
@@ -112,7 +111,6 @@ export class Player {
     this.events = events;
     this.audio.preload = "auto";
     this.audio.onloadedmetadata = () => this.#applySeek();
-    this.audio.ondurationchange = () => this.#session?.update();
     this.audio.onplaying = () => {
       if (this.audio.paused || this.#pending != null) return;
       this.playing = true;
@@ -144,8 +142,7 @@ export class Player {
     };
     this.audio.onerror = () => {
       if (!this.audio.error) return;
-      if (this.#stream) this.#fallback();
-      else if (this.audio.src) {
+      if (this.audio.src) {
         this.pause();
         this.events.state("Couldn’t play this audio. Try downloading the MP3.");
       }
@@ -162,19 +159,17 @@ export class Player {
 
   start(article: Metadata, parts: Passage[], index = 0, play = true) {
     this.parts = parts;
-    this.#session = mediaControls(this, article);
-    this.#job = new AbortController();
-    this.playing = play;
+    this.#article = article;
+    this.#autoplay = play;
     this.seek(index);
     this.#generate();
   }
 
-  async #speak(index: number, signal: AbortSignal, report: Report): Promise<Clip & { blob: Blob }> {
+  async #speak(index: number, signal: AbortSignal): Promise<Clip & { blob: Blob }> {
     signal.throwIfAborted();
     const part = this.parts[index];
     const voiceId = this.voice;
     if (!this.#worker) {
-      report("Loading the speech model…");
       this.#worker = new Worker("./speech.js", { type: "module" });
     }
     const worker = this.#worker;
@@ -197,7 +192,6 @@ export class Player {
       worker.onmessage = ({ data }: MessageEvent<SpeechMessage>) => {
         if ("generating" in data) {
           this.events.generating(index, data.words);
-          if (!data.words) report("");
         } else finish(data);
       };
       worker.postMessage({
@@ -214,7 +208,7 @@ export class Player {
       this.#cpuOnly = true;
       return null;
     });
-    if (!result) return this.#speak(index, signal, report);
+    if (!result) return this.#speak(index, signal);
     const { pcm, wordTimestamps } = result;
     signal.throwIfAborted();
     const samples = trimPadding(pcm, 24000, part, this.parts[index + 1]);
@@ -226,24 +220,47 @@ export class Player {
     };
   }
 
-  // A single encoder needs the passages in reading order. A seek beyond
-  // the generated prefix waits for that point rather than splicing tracks.
+  // Encode as speech arrives, but expose a single seekable file to both
+  // the player and the system media controls only after the final flush.
   async #generate() {
+    this.#job = new AbortController();
     const signal = this.#job.signal;
-    this.#failed = false;
+    this.events.preparing();
     try {
+      const worker = (this.#encoder = new Worker("./mp3.js", { type: "module" }));
+      worker.onerror = () => {
+        if (!signal.aborted) this.#fail("Couldn’t encode audio.");
+      };
+      worker.onmessage = ({ data }: MessageEvent<EncodeResult>) => {
+        if (signal.aborted) return;
+        if ("error" in data) return this.#fail("Couldn’t encode audio.");
+        worker.terminate();
+        this.#encoder = null;
+        for (const clip of this.#clips) clip.blob = null;
+        this.#session = mediaControls(this, this.#article!);
+        this.audio.src = URL.createObjectURL(data);
+        this.events.download(data);
+        // Some mobile browsers defer metadata until play() is called.
+        if (this.index === 0 && this.#pending === 0) this.#pending = null;
+        else this.audio.load();
+        if (this.#autoplay) this.play();
+      };
+      const encode = (clip: Clip, index: number) => {
+        worker.postMessage({
+          blob: clip.blob!,
+          last: index === this.parts.length - 1,
+        } satisfies EncodeRequest);
+      };
+      // Retry from retained lossless clips without synthesising them again.
+      this.#clips.forEach(encode);
       while (this.#clips.length < this.parts.length) {
         const index = this.#clips.length;
-        const clip = await this.#speak(index, signal, (message) => {
-          if (this.playing && this.#pending != null && !signal.aborted) this.events.state(message);
-        });
+        const clip = await this.#speak(index, signal);
         signal.throwIfAborted();
         this.duration += clip.duration;
         this.#clips.push(clip);
         this.events.buffered(index, this.#clips.length, clip.duration);
-        this.events.generating(null);
-        this.#encode(clip, index);
-        // Keep compressed lossless clips only until export succeeds, for retry.
+        encode(clip, index);
         compressClip(clip.blob)
           .then((blob) => {
             if (clip.blob) clip.blob = blob;
@@ -252,107 +269,23 @@ export class Player {
             /* Keep the original WAV on failure. */
           });
       }
-      if (this.playing && this.#pending != null) this.events.state("Preparing audio…");
     } catch (error) {
-      if (signal.aborted) return;
-      this.#failed = true;
-      this.events.generating(null);
-      this.events.failed();
-      this.pause();
-      this.events.state(error instanceof Error ? error.message : "Couldn’t generate speech.");
+      if (!signal.aborted)
+        this.#fail(error instanceof Error ? error.message : "Couldn’t generate speech.");
     }
+  }
+
+  #fail(message: string) {
+    this.#job.abort();
+    this.#encoder?.terminate();
+    this.#encoder = null;
+    this.events.failed(message);
   }
 
   retry() {
-    if (!this.#failed) return;
+    if (!this.#job.signal.aborted || !this.parts.length) return;
     this.unload();
     this.#generate();
-    this.play();
-  }
-
-  #encode(clip: Clip, index: number) {
-    if (this.#encoder === null || !clip.blob) return;
-    const fail = (error: unknown) => {
-      console.warn("MP3 encoding failed", error);
-      this.#encoder?.terminate();
-      this.#encoder = null;
-      this.pause();
-      this.events.exportFailed();
-      this.events.state("Couldn’t encode audio.");
-    };
-    try {
-      if (!this.#encoder) {
-        const worker = new Worker("./mp3.js", { type: "module" });
-        this.#encoder = worker;
-        worker.onerror = (error) => {
-          if (worker === this.#encoder) fail(error);
-        };
-        worker.onmessage = ({ data }: MessageEvent<EncodeResult>) => {
-          if (worker !== this.#encoder) return;
-          if ("error" in data) return fail(data.error);
-          if (!(data instanceof Blob)) {
-            this.#stream?.append(data.bytes);
-            return;
-          }
-          worker.terminate();
-          this.#encoder = null;
-          for (const item of this.#clips) item.blob = null;
-          this.#file = data;
-          this.events.download(data);
-          if (this.#stream) this.#stream.finish();
-          else this.#loadFile();
-        };
-        if (Mp3Stream.supported()) {
-          try {
-            this.#stream = new Mp3Stream(
-              () => {
-                this.#applySeek();
-                this.#session?.update();
-              },
-              () => this.#fallback(),
-            );
-            this.audio.src = this.#stream.url;
-          } catch {
-            this.#fallback();
-          }
-        }
-      }
-      this.#encoder.postMessage({
-        blob: clip.blob,
-        last: index === this.parts.length - 1,
-        stream: !!this.#stream,
-      } satisfies EncodeRequest);
-    } catch (error) {
-      fail(error);
-    }
-  }
-
-  retryExport() {
-    if (this.#file || this.#encoder !== null) return;
-    this.#fallback();
-    this.#encoder = undefined;
-    this.#clips.forEach((clip, index) => this.#encode(clip, index));
-    if (this.#encoder) this.play();
-  }
-
-  #loadFile() {
-    this.audio.src = URL.createObjectURL(this.#file!);
-    // A browser can defer metadata until play() on mobile. Starting at zero
-    // needs no seek, so let play() request the media (or prompt for a tap).
-    if (this.index === 0 && this.#pending === 0) {
-      this.#pending = null;
-      if (this.playing) this.#startAudio();
-    } else this.audio.load();
-  }
-
-  // Unsupported or exhausted SourceBuffer: resume the same position from
-  // the completed native file. No second synthesis pass is needed.
-  #fallback() {
-    if (this.#pending == null)
-      this.#pending = Math.max(0, this.time - this.#clips[this.index].start);
-    this.#releaseSource();
-    if (this.#file) this.#loadFile();
-    else if (this.playing) this.events.state("Preparing audio…");
   }
 
   get time() {
@@ -360,9 +293,7 @@ export class Player {
   }
 
   async play() {
-    if (this.playing) return;
-    if (this.#failed) return this.retry();
-    if (this.#encoder === null && !this.#file) return this.retryExport();
+    if (this.playing || !this.#session) return;
     if (this.#ended && this.audio.ended) this.seek(0);
     this.playing = true;
     if (this.#pending != null) {
@@ -380,8 +311,6 @@ export class Player {
       await this.audio.play();
     } catch (error) {
       if (request !== this.#request) return;
-      if (error instanceof Error && error.name === "NotSupportedError" && this.#stream)
-        return this.#fallback();
       this.pause();
       this.events.state(
         error instanceof Error && error.name === "NotAllowedError"
@@ -452,11 +381,6 @@ export class Player {
     if (this.#pending == null || !clip || !this.audio.readyState) return;
     const time = clip.start + this.#pending;
     const position = time ? time + priming : 0;
-    if (this.#stream) {
-      const ranges = this.audio.buffered;
-      if (!ranges.length || position >= ranges.end(ranges.length - 1)) return;
-      if (position < ranges.start(0)) return this.#fallback();
-    }
     this.#pending = null;
     this.audio.currentTime = position;
     this.audio.playbackRate = this.rate;
@@ -468,10 +392,8 @@ export class Player {
   #releaseSource() {
     this.#request++;
     cancelAnimationFrame(this.#tick);
-    if (this.#stream) this.#stream.close();
-    else if (this.audio.src) URL.revokeObjectURL(this.audio.src);
-    this.#stream = null;
     if (this.audio.src) {
+      URL.revokeObjectURL(this.audio.src);
       this.audio.pause();
       this.audio.removeAttribute("src");
       this.audio.load();
@@ -480,17 +402,16 @@ export class Player {
 
   clear() {
     this.playing = false;
-    this.#job?.abort();
-    this.events.generating(null);
+    this.#job.abort();
     this.#encoder?.terminate();
-    this.#encoder = undefined;
+    this.#encoder = null;
     this.#releaseSource();
     this.#session?.close();
-    this.#session = this.#file = null;
+    this.#session = this.#article = null;
     this.#clips = [];
     this.#pending = null;
     this.duration = 0;
-    this.#failed = this.#ended = false;
+    this.#ended = false;
   }
 
   unload() {

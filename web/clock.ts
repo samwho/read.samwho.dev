@@ -29,18 +29,14 @@ export class GenerationEstimate {
   }
 }
 
-// Work in media time, like the downloaded MP3. Only ungenerated words are
-// estimated; seeking past a gap must not treat that gap as zero seconds.
+// Generation and playback both proceed in article order. Keep the measured
+// passage boundaries so a seek never needs an estimated word duration.
 export class ArticleClock {
   index = 0;
   generated = 0;
-  seconds = 0;
-  before = 0;
-  missingBefore = 0;
-
+  readonly starts = [0];
   readonly words: number[];
   readonly total: number;
-  readonly durations: number[] = [];
 
   constructor(parts: { words: { length: number } }[]) {
     this.words = parts.map((part) => part.words.length);
@@ -48,34 +44,18 @@ export class ArticleClock {
   }
 
   add(index: number, duration: number) {
-    this.durations[index] = duration;
     this.generated += this.words[index];
-    this.seconds += duration;
-    if (index < this.index) {
-      this.before += duration;
-      this.missingBefore -= this.words[index];
-    }
+    this.starts.push(this.starts[index] + duration);
   }
 
   move(index: number) {
-    // Normal playback only advances by one passage.
-    const direction = Math.sign(index - this.index);
-    while (this.index !== index) {
-      const i = direction > 0 ? this.index : this.index - 1;
-      if (this.durations[i] === undefined) this.missingBefore += direction * this.words[i];
-      else this.before += direction * this.durations[i];
-      this.index += direction;
-    }
+    this.index = index;
   }
 
   label(offset: number) {
-    if (!this.generated) return `${this.index ? "--:--" : "0:00"} / --:--`;
-    const pace = this.seconds / this.generated;
-    const total = this.seconds + (this.total - this.generated) * pace;
-    const elapsed =
-      this.index === this.words.length ? total : this.before + this.missingBefore * pace + offset;
-    const current = timestamp(Math.max(0, Math.min(elapsed, total)));
-    const remaining = this.generated < this.total;
-    return `${this.missingBefore ? "≈" : ""}${current} / ${remaining ? "≈" : ""}${timestamp(total)}`;
+    if (this.starts.length <= this.words.length) return "";
+    const total = this.starts[this.words.length];
+    const elapsed = Math.max(0, Math.min(this.starts[this.index] + offset, total));
+    return `${timestamp(elapsed)} / ${timestamp(total)}`;
   }
 }

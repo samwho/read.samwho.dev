@@ -72,7 +72,7 @@ impl Resolve for PublicDns {
     }
 }
 
-pub async fn page(input: &str) -> Option<reqwest::Response> {
+pub async fn page(input: &str, icon: bool) -> Option<reqwest::Response> {
     let mut url = Url::parse(input).ok()?;
     let client = Client::builder()
         .no_proxy()
@@ -93,7 +93,11 @@ pub async fn page(input: &str) -> Option<reqwest::Response> {
             .get(url.clone())
             .header(
                 header::ACCEPT,
-                "text/html, application/xhtml+xml, application/pdf",
+                if icon {
+                    "image/*"
+                } else {
+                    "text/html, application/xhtml+xml, application/pdf"
+                },
             )
             .send()
             .await

@@ -52,6 +52,7 @@ async fn reader_headers(request: Request, next: Next) -> Response {
 #[laravel::input]
 struct Link {
     url: String,
+    icon: Option<bool>,
 }
 
 async fn read_article(request: Request) -> Response {
@@ -78,40 +79,52 @@ async fn read_article(request: Request) -> Response {
     let Ok(slot) = SLOTS.try_acquire() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    let upstream = match timeout(Duration::from_secs(15), fetch::page(&link.url)).await {
+    let icon = link.icon == Some(true);
+    let upstream = match timeout(Duration::from_secs(15), fetch::page(&link.url, icon)).await {
         Ok(Some(response)) => response,
         Ok(None) => return StatusCode::UNPROCESSABLE_ENTITY.into_response(),
         Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
     };
-    stream_article(upstream, slot).await
+    stream_article(upstream, slot, icon).await
 }
 
 async fn stream_article(
     mut upstream: reqwest::Response,
     slot: tokio::sync::SemaphorePermit<'static>,
+    icon: bool,
 ) -> Response {
-    if upstream
-        .content_length()
-        .is_some_and(|n| n > fetch::MAX_BYTES as u64)
-    {
+    let max = if icon { 512 * 1024 } else { fetch::MAX_BYTES };
+    if upstream.content_length().is_some_and(|n| n > max as u64) {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
-    let html = upstream
+    let mime = upstream
         .headers()
         .get("content-type")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
-        .is_some_and(|mime| {
-            matches!(
-                mime.trim().to_ascii_lowercase().as_str(),
-                "text/html" | "application/xhtml+xml"
-            )
-        });
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let html = matches!(mime.as_str(), "text/html" | "application/xhtml+xml");
+    if icon
+        && !matches!(
+            mime.as_str(),
+            "image/png"
+                | "image/jpeg"
+                | "image/webp"
+                | "image/gif"
+                | "image/svg+xml"
+                | "image/x-icon"
+                | "image/vnd.microsoft.icon"
+        )
+    {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
 
     // Only peek at enough bytes to recognise a PDF, even with a generic MIME type.
     let mut prefix = Vec::new();
     let mut signature = Vec::new();
-    while !html && signature.len() < 5 {
+    while !icon && !html && signature.len() < 5 {
         match upstream.chunk().await {
             Ok(Some(chunk)) => {
                 signature.extend_from_slice(&chunk[..chunk.len().min(5 - signature.len())]);
@@ -121,7 +134,9 @@ async fn stream_article(
             _ => return StatusCode::BAD_GATEWAY.into_response(),
         }
     }
-    let kind = if signature == b"%PDF-" {
+    let kind = if icon {
+        mime.as_str()
+    } else if signature == b"%PDF-" {
         "pdf"
     } else if html {
         "html"
@@ -129,7 +144,7 @@ async fn stream_article(
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     };
 
-    let mut remaining = fetch::MAX_BYTES;
+    let mut remaining = max;
     let chunks = futures_util::stream::iter(prefix.into_iter().map(Ok))
         .chain(upstream.bytes_stream())
         .map(move |chunk| {
@@ -137,7 +152,7 @@ async fn stream_article(
             let bytes = chunk.map_err(std::io::Error::other)?;
             remaining = remaining
                 .checked_sub(bytes.len())
-                .ok_or_else(|| std::io::Error::other("Article exceeds 100 MiB"))?;
+                .ok_or_else(|| std::io::Error::other("Response exceeds size limit"))?;
             Ok::<_, std::io::Error>(bytes)
         });
 
@@ -167,7 +182,7 @@ mod tests {
         let upstream = http::Response::new(reqwest::Body::wrap_stream(chunks)).into();
         let response = timeout(
             Duration::from_secs(1),
-            stream_article(upstream, SLOT.try_acquire().unwrap()),
+            stream_article(upstream, SLOT.try_acquire().unwrap(), false),
         )
         .await
         .unwrap();
@@ -185,10 +200,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn icon_relay_is_bounded_and_never_serves_active_markup() {
+        static SLOT: Semaphore = Semaphore::const_new(1);
+        for (mime, size, expected) in [
+            ("image/svg+xml", 16, StatusCode::OK),
+            ("image/png", 524289, StatusCode::PAYLOAD_TOO_LARGE),
+            ("text/html", 12, StatusCode::UNSUPPORTED_MEDIA_TYPE),
+        ] {
+            let upstream = http::Response::builder()
+                .header("content-type", mime)
+                .header("content-length", size)
+                .body(vec![0u8; size])
+                .unwrap()
+                .into();
+            let response = stream_article(upstream, SLOT.try_acquire().unwrap(), true).await;
+            assert_eq!(response.status(), expected);
+            if expected == StatusCode::OK {
+                assert_eq!(
+                    response.headers()["content-type"],
+                    "application/octet-stream"
+                );
+                assert_eq!(response.headers()["x-article-type"], mime);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn rejects_other_formats_and_bounds_unknown_length_bodies() {
         static SLOT: Semaphore = Semaphore::const_new(1);
         let other = http::Response::new("not a PDF").into();
-        let response = stream_article(other, SLOT.try_acquire().unwrap()).await;
+        let response = stream_article(other, SLOT.try_acquire().unwrap(), false).await;
         assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
 
         let chunk = axum::body::Bytes::from(vec![0u8; 1024 * 1024]);
@@ -200,7 +241,7 @@ mod tests {
             .body(body)
             .unwrap()
             .into();
-        let response = stream_article(upstream, SLOT.try_acquire().unwrap()).await;
+        let response = stream_article(upstream, SLOT.try_acquire().unwrap(), false).await;
         assert_eq!(response.headers()["x-article-type"], "html");
         let mut body = response.into_http().into_body().into_data_stream();
         for _ in 0..100 {

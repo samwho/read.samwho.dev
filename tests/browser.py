@@ -15,7 +15,7 @@ from playwright.sync_api import sync_playwright
 URL = os.getenv("READER_URL", "http://localhost:8766/")
 LINK = "https://example.org/story"
 TEXT = "Reading a good book is a wonderful way to spend the evening. I like to sit beside the window and watch the sun go down."
-HTML = f"""<html><title>An afternoon walk</title><body>
+HTML = f"""<html><title>An afternoon walk</title><link rel="apple-touch-icon" href="/touch.png"><body>
 <nav>Unrelated menu</nav><article><script>document.body.replaceChildren()</script>
 <p>{TEXT}</p>
 <p>The sun is setting, and the sky is full of colour. The first stars are starting to appear in the darkness.</p></article></body></html>"""
@@ -85,7 +85,16 @@ def check(browser, profile):
                     register(name, handler);
                     window.actions[name] = handler;
                 };
+                window.failFinalEncode = true;
                 window.Worker = class extends Worker {
+                    postMessage(data, ...args) {
+                        if (data.last && data.blob && window.failFinalEncode) {
+                            window.failFinalEncode = false;
+                            this.dispatchEvent(new MessageEvent('message', {data: {error: 'Test failure'}}));
+                            return;
+                        }
+                        super.postMessage(data, ...args);
+                    }
                     constructor(url, options) {
                         super(url, options);
                         if (String(url).endsWith('/speech.js')) {
@@ -345,6 +354,13 @@ def check(browser, profile):
         assert not any("?install=" in u for _, u in visits[prior:])
         print("Phonon voices share one model and switch without extra downloads.")
         page.route(
+            "https://example.org/touch.png",
+            lambda route: route.fulfill(
+                path=Path("public/icon-180.png"),
+                headers={"Access-Control-Allow-Origin": "*", "Content-Type": "image/png"},
+            ),
+        )
+        page.route(
             LINK,
             lambda route: route.fulfill(
                 body=HTML,
@@ -366,7 +382,9 @@ def check(browser, profile):
         assert page.text_content("#title") == "An afternoon walk"
         assert TEXT in page.inner_text("#copy")
         assert "Unrelated menu" not in page.inner_text("#copy")
-        page.click("#back")
+        page.locator("#generation:modal").wait_for()
+        assert not page.inner_text("#position")
+        page.click("#cancel-generation")
         assert not page.input_value("#url") and not page.text_content("#copy")
         assert page.url == URL
         check_storage(page)
@@ -459,7 +477,10 @@ def check(browser, profile):
         if os.getenv("LIVE_ARTICLE"):
             link = "https://samwho.dev/memory-allocation"
             page.fill("#url", "samwho.dev/memory-allocation#section")
-            with page.expect_response(endpoint) as pending:
+            def is_artwork(response):
+                return response.url == endpoint and response.request.post_data_json.get("icon")
+
+            with page.expect_response(endpoint) as pending, page.expect_response(is_artwork) as artwork:
                 page.click("#submit")
             response = pending.value
             assert response.request.post_data_json == {"url": link}
@@ -468,8 +489,11 @@ def check(browser, profile):
             page.locator("#reader").wait_for()
             assert page.text_content("#title") == "Memory Allocation"
             assert "One thing that all software" in page.inner_text("#copy")
-            assert visits.count(("POST", endpoint)) == 1
-            page.click("#back")
+            assert artwork.value.request.post_data_json["url"].startswith("https://samwho.dev/apple-touch-icon.png")
+            assert artwork.value.ok and artwork.value.headers["x-article-type"] == "image/png"
+            assert "no-store" in artwork.value.headers["cache-control"]
+            assert visits.count(("POST", endpoint)) == 2
+            page.click("#cancel-generation")
             check_storage(page)
             print(
                 "Real browser CORS failure → streaming relay → local extraction → reader OK."
@@ -502,6 +526,9 @@ def check(browser, profile):
         page.wait_for_function(
             "document.querySelector('#playing').innerText.includes('Tap play')"
         )
+        page.wait_for_function("navigator.mediaSession.metadata?.artwork[0].src.startsWith('data:image/png')")
+        assert page.evaluate("navigator.mediaSession.metadata.artwork[0].sizes") == "512x512"
+        assert page.is_hidden("#generation")
         src = page.evaluate("clip.src")
         page.click("#play")
         page.wait_for_function("!clip.paused && clip.currentTime > 0")
@@ -542,9 +569,15 @@ def check(browser, profile):
         page.fill("#url", "")
         page.fill("#source", TEXT + "\n\nA second paragraph follows.")
         page.click("#submit")
+        page.locator("#generation:modal #retry-generation").wait_for()
+        assert page.evaluate("audio.paused && !audio.src")
+        assert not page.inner_text("#position")
+        generated = page.evaluate("window.aligned")
+        page.click("#retry-generation")
         page.wait_for_function(
             "window.aligned && !audio.paused && audio.currentTime > 0"
         )
+        assert page.evaluate("window.aligned") == generated
         assert not page.inner_text("#playing")
         track = page.evaluate("audio.src")
         assert page.evaluate("navigator.mediaSession.metadata.title") == "Read aloud"
@@ -567,7 +600,7 @@ def check(browser, profile):
         assert page.get_attribute("#play", "aria-label") == "Play"
         assert page.locator("#copy p.current").count() == 0
         page.wait_for_selector("#save:visible")
-        assert page.is_hidden("#save-pending")
+        assert page.evaluate("navigator.mediaSession.metadata.artwork[0].src.endsWith('/icon-192.png')")
         with page.expect_download() as download:
             page.click("#save")
         assert download.value.suggested_filename.endswith(".mp3")
@@ -590,9 +623,8 @@ def check(browser, profile):
         page.evaluate("actions.seekbackward({})")
         page.wait_for_selector('[data-index="0"] .spoken')
         assert page.evaluate("audio.src") == track
-        # Also exercise the single-file path on browsers without streaming MP3.
+        # A voice change must lock the reader again until the entire MP3 is ready.
         page.evaluate("""() => {
-            window.MediaSource = undefined;
             window.positionOverrides = [];
             const session = navigator.mediaSession;
             const setPosition = session.setPositionState.bind(session);
@@ -605,7 +637,10 @@ def check(browser, profile):
             window.sawGeneration = false;
             new MutationObserver(() => {
                 const fill = parseFloat(seek.style.getPropertyValue('--generated'));
-                if (generation.innerText.includes('Generating audio…') && fill > 0 && fill < 100)
+                if (generation.matches(':modal') && generation.innerText.includes('Generating audio…')
+                    && fill > 0 && fill < 100 && !document.querySelector('#position').textContent
+                    && audio.paused && !audio.src && !navigator.mediaSession.metadata
+                    && generation.contains(document.activeElement))
                     window.sawGeneration = true;
             }).observe(seek, {attributeFilter: ['style']});
         }""")

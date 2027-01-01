@@ -300,7 +300,6 @@ article h1 {
 #copy .buffered .speaking {
   color: var(--body);
 }
-#generation-line,
 #word-box {
   position: absolute;
   top: 0;
@@ -310,36 +309,15 @@ article h1 {
   opacity: 0;
   transition: opacity 120ms ease-out;
 }
-#generation-line {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  width: 100%;
-  font: 500 0.75rem/1.25 var(--font-family-body);
-  letter-spacing: 0.025em;
-  color: var(--secondary);
-}
-#generation-line::before,
-#generation-line::after {
-  content: "";
-  height: 1px;
-  flex: 1;
-  background: currentColor;
-  opacity: 0.45;
-}
 #word-box {
   z-index: -1;
   border-radius: 0.32em;
   background: color-mix(in oklab, var(--palette-orange) 14%, transparent);
 }
-#generation-line.visible,
 #word-box.visible {
   opacity: 1;
 }
 @media (prefers-reduced-motion: no-preference) {
-  #generation-line.visible {
-    transition: transform 380ms cubic-bezier(0.22, 0.8, 0.25, 1), opacity 140ms;
-  }
   #word-box.visible {
     transition:
       transform var(--slide) ease-out,
@@ -354,33 +332,71 @@ footer {
   border-top: 1px solid var(--line);
   padding-block: 0.2rem calc(0.65rem + var(--bottom));
 }
-#playing:not(:empty) + #generation {
-  display: none;
+html:has(#generation[open]) {
+  overflow: hidden;
 }
-.player-status,
-.playback-time {
+#generation {
+  border: 0;
+  padding: 1.25rem;
+  max-width: min(36rem, 100% - 1rem);
+  text-align: center;
+  background: transparent;
+  color: var(--ink);
+}
+#generation::backdrop {
+  background:
+    radial-gradient(ellipse 20rem 10rem, var(--paper), transparent),
+    color-mix(in srgb, var(--paper) 72%, transparent);
+  backdrop-filter: grayscale(1) blur(1.5px);
+}
+#generation h2 {
+  margin: 0;
+  font: 600 clamp(1.65rem, 5vw, 2.5rem)/1.2 var(--heading);
+}
+#generation-detail {
+  min-height: 1.5em;
+  margin-block: 0.5rem 0.75rem;
+  color: var(--secondary);
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+#generation button {
+  padding: 0.65rem 1rem;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  font: 500 1rem/1.5 var(--font-family-body);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #generation[open], #generation[open]::backdrop {
+    transition: opacity 180ms ease-out;
+  }
+}
+@starting-style {
+  #generation[open], #generation[open]::backdrop { opacity: 0; }
+}
+#playing,
+#position {
   font-size: 0.875rem;
   color: var(--secondary);
   font-variant-numeric: tabular-nums;
-}
-.player-status {
-  grid-area: 1 / 1;
-  min-width: 0;
-  margin-inline-end: 3.75rem;
-}
-.playback-time {
-  grid-area: 1 / 5;
-  justify-self: end;
-  display: flex;
-  align-items: center;
-  gap: 0.2rem;
-  white-space: nowrap;
-}
-#playing {
-  overflow-wrap: anywhere;
   min-inline-size: 0;
 }
-#save, #save-pending {
+#playing {
+  grid-area: 1 / 1;
+  margin-inline: 2.75rem 3.75rem;
+}
+#position {
+  grid-area: 1 / 5;
+  text-align: end;
+  text-wrap: balance;
+}
+#save {
+  grid-area: 1 / 1;
+  justify-self: start;
   display: grid;
   place-items: center;
   width: 2.25rem;
@@ -392,41 +408,8 @@ footer {
   color: var(--link);
   cursor: pointer;
 }
-#save-pending {
-  cursor: help;
-  color: var(--secondary);
-}
-#save-pending svg {
-  opacity: 0.65;
-}
-#save:is(:hover, :focus-visible),
-#save-pending:is(:hover, :focus-visible) {
+#save:is(:hover, :focus-visible) {
   background: var(--color-action-ghost-background-hover);
-}
-#save-hint {
-  position: fixed;
-  inset: auto;
-  margin: 0;
-  max-width: min(17rem, 90vw);
-  padding: 0.6rem 0.8rem;
-  border: none;
-  border-radius: 0.6rem;
-  background: var(--ink);
-  color: var(--paper);
-  white-space: normal;
-  font-size: 0.875rem;
-  line-height: 1.4;
-}
-#retry-export, #retry-generation {
-  flex: none;
-  color: var(--link);
-  font: inherit;
-  text-decoration: underline;
-  text-underline-offset: 0.18em;
-  background: none;
-  border: 0;
-  padding: 0;
-  cursor: pointer;
 }
 @property --generated {
   syntax: "<percentage>";
@@ -486,7 +469,8 @@ footer {
 }
 .controls {
   display: grid;
-  grid-template-columns: 1fr auto auto auto 1fr;
+  /* Keep Play centred regardless of the timer and download widths. */
+  grid-template-columns: minmax(0, 1fr) auto auto auto minmax(0, 1fr);
   column-gap: clamp(0rem, 2vw - 0.5rem, 1rem);
   align-items: center;
 }
@@ -580,26 +564,24 @@ footer {
   color: var(--link);
 }
 @media (max-width: 40rem) {
-  .player-status {
+  #playing {
     grid-area: 2 / 1 / 3 / -1;
-    margin-inline-end: 0;
+    margin-inline: 0;
     text-align: center;
   }
 }
 @media (max-width: 28rem) {
-  .controls {
-    column-gap: 0;
-    /* Keep play centred until the timer needs more space than the speed. */
-    grid-template-columns: minmax(3.25rem, 1fr) auto auto auto minmax(min(7.5rem, 100% - 12rem), 1fr);
-  }
-  .playback-time {
-    max-width: 100%;
-    font-size: 0.8125rem;
-    white-space: normal;
-    text-align: end;
-  }
   #position {
-    text-wrap: balance;
+    font-size: 0.8125rem;
+  }
+}
+@media (max-width: 22rem) {
+  #save {
+    margin-inline-start: -0.5rem;
+  }
+  #speed {
+    width: 2.75rem;
+    font-size: 0.875rem;
   }
 }
 @media (max-width: 24rem) {
